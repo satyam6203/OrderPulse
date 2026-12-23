@@ -1,15 +1,10 @@
-package com.OrderPulse.Auth.Controller;
+package com.OrderPulse;
 
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-public class HomeController {
-
-    @GetMapping("/satyam")
-    public String getHome() {
-        return "this is the  home page";
-    }
+public class HealthController {
 
     @GetMapping("/health")
     public String health() {
