@@ -13,6 +13,6 @@ public class HomeController {
 
     @GetMapping("/health")
     public String health() {
-        return "UP";
+        return "our system is up hello satyam singh";
     }
 }

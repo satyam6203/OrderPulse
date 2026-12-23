@@ -25,6 +25,6 @@ class OrderPulseApplicationTests {
 	void healthEndpointIsPublicAndReportsUp() throws Exception {
 		mockMvc.perform(get("/health"))
 				.andExpect(status().isOk())
-				.andExpect(content().string("UP"));
+				.andExpect(content().string("our system is up hello satyam singh"));
 	}
 }
