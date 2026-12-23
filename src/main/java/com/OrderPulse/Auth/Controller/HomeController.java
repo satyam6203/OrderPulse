@@ -10,4 +10,9 @@ public class HomeController {
     public String getHome() {
         return "this is the  home page";
     }
+
+    @GetMapping("/health")
+    public String health() {
+        return "UP";
+    }
 }

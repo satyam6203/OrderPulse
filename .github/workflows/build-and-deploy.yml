@@ -31,7 +31,7 @@ jobs:
       - name: Make Maven Wrapper Executable
         run: chmod +x mvnw
 
-      - name: Build and Test
+      - name: Build, Test, and Health Check
         run: ./mvnw clean package
 
   deploy:
