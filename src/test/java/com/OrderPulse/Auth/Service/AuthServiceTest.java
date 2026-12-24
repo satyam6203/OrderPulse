@@ -18,7 +18,6 @@ import com.OrderPulse.Auth.Repository.RefreshTokenRepository;
 import com.OrderPulse.Auth.Repository.RevokedAccessTokenRepository;
 import com.OrderPulse.User.Enums.Role;
 import com.OrderPulse.User.Enums.UserStatus;
-import com.OrderPulse.User.Exception.UserNotFoundException;
 import com.OrderPulse.User.Models.User;
 import com.OrderPulse.User.Repository.UserRepository;
 import com.OrderPulse.User.Service.UserService;
@@ -116,7 +115,7 @@ class AuthServiceTest {
 
     @Test
     void loginSucceedsForActiveUser() {
-        when(userService.getUserEntityByEmail("alice@example.com")).thenReturn(activeUser);
+        when(userRepository.findByEmailIgnoreCase("alice@example.com")).thenReturn(Optional.of(activeUser));
         when(passwordEncoder.matches("password123", "hashed")).thenReturn(true);
 
         AuthResponse response = authService.login(new LoginRequest("Alice@Example.com ", "password123"), "127.0.0.1", "JUnit");
@@ -128,13 +127,13 @@ class AuthServiceTest {
 
     @Test
     void loginRejectsWrongPasswordAndUnknownEmail() {
-        when(userService.getUserEntityByEmail("unknown@example.com"))
-                .thenThrow(new UserNotFoundException("not found"));
+        when(userRepository.findByEmailIgnoreCase("unknown@example.com"))
+                .thenReturn(Optional.empty());
         assertThrows(InvalidCredentialsException.class,
                 () -> authService.login(new LoginRequest("unknown@example.com", "pw"), "127.0.0.1", "JUnit"));
         verify(authAuditService).record(eq(null), eq("unknown@example.com"), eq(AuthEventType.LOGIN_FAILED), eq(false), eq("Unknown email"), eq("127.0.0.1"), eq("JUnit"));
 
-        when(userService.getUserEntityByEmail("alice@example.com")).thenReturn(activeUser);
+        when(userRepository.findByEmailIgnoreCase("alice@example.com")).thenReturn(Optional.of(activeUser));
         when(passwordEncoder.matches("wrong", "hashed")).thenReturn(false);
         assertThrows(InvalidCredentialsException.class,
                 () -> authService.login(new LoginRequest("alice@example.com", "wrong"), "127.0.0.1", "JUnit"));
@@ -144,7 +143,7 @@ class AuthServiceTest {
     @Test
     void loginRejectsSuspendedUser() {
         activeUser.setStatus(UserStatus.SUSPENDED);
-        when(userService.getUserEntityByEmail("alice@example.com")).thenReturn(activeUser);
+        when(userRepository.findByEmailIgnoreCase("alice@example.com")).thenReturn(Optional.of(activeUser));
         when(passwordEncoder.matches("password123", "hashed")).thenReturn(true);
 
         assertThrows(AccountDisabledException.class,

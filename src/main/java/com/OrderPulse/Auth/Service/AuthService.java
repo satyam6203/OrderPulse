@@ -20,7 +20,6 @@ import com.OrderPulse.User.Dto.UserResponse;
 import com.OrderPulse.User.Enums.Role;
 import com.OrderPulse.User.Enums.UserStatus;
 import com.OrderPulse.User.Exception.InvalidUserRequestException;
-import com.OrderPulse.User.Exception.UserNotFoundException;
 import com.OrderPulse.User.Models.User;
 import com.OrderPulse.User.Repository.UserRepository;
 import com.OrderPulse.User.Service.UserService;
@@ -71,10 +70,8 @@ public class AuthService {
     public AuthResponse login(LoginRequest request, String ipAddress, String userAgent) {
         String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);
 
-        User user;
-        try {
-            user = userService.getUserEntityByEmail(normalizedEmail);
-        } catch (UserNotFoundException ex) {
+        User user = userRepository.findByEmailIgnoreCase(normalizedEmail).orElse(null);
+        if (user == null) {
             authAuditService.record(
                     null, normalizedEmail, AuthEventType.LOGIN_FAILED, false,
                     "Unknown email", ipAddress, userAgent
