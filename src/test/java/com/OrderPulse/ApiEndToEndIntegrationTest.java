@@ -3,6 +3,9 @@ package com.OrderPulse;
 import com.OrderPulse.Auth.Repository.AuthAuditLogRepository;
 import com.OrderPulse.Auth.Repository.RefreshTokenRepository;
 import com.OrderPulse.Auth.Repository.RevokedAccessTokenRepository;
+import com.OrderPulse.Order.Repository.OrderItemRepository;
+import com.OrderPulse.Order.Repository.OrderRepository;
+import com.OrderPulse.Order.Repository.OrderStatusHistoryRepository;
 import com.OrderPulse.Restaurant.Repository.MenuItemRepository;
 import com.OrderPulse.Restaurant.Repository.RestaurantRepository;
 import com.OrderPulse.User.Repository.UserAddressRepository;
@@ -44,6 +47,12 @@ class ApiEndToEndIntegrationTest {
     private ObjectMapper objectMapper;
 
     @Autowired
+    private OrderStatusHistoryRepository orderStatusHistoryRepository;
+    @Autowired
+    private OrderItemRepository orderItemRepository;
+    @Autowired
+    private OrderRepository orderRepository;
+    @Autowired
     private MenuItemRepository menuItemRepository;
     @Autowired
     private RestaurantRepository restaurantRepository;
@@ -60,6 +69,9 @@ class ApiEndToEndIntegrationTest {
 
     @BeforeEach
     void cleanDatabase() {
+        orderStatusHistoryRepository.deleteAll();
+        orderItemRepository.deleteAll();
+        orderRepository.deleteAll();
         menuItemRepository.deleteAll();
         restaurantRepository.deleteAll();
         userAddressRepository.deleteAll();
