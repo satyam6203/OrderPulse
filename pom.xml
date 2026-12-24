@@ -8,10 +8,10 @@
 		<version>4.2.1</version>
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
-	<groupId>com.TomatoLive</groupId>
-	<artifactId>TomatoLive</artifactId>
+	<groupId>com.OrderPulse</groupId>
+	<artifactId>OrderPulse</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
-	<name>Tomato Live</name>
+	<name>OrderPulse</name>
 	<description/>
 	<url/>
 	<licenses>

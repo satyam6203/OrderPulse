@@ -1,18 +1,18 @@
-# Tomato Live (TomatoLive)
+# Tomato Live (OrderPulse)
 
 Backend for **Tomato Live**: order dispatch, high-frequency rider location ingestion, live SSE tracking with dynamic ETA, signed payment webhooks, and grounded AI support.
 
 ## Architecture
 
-- **Auth & Users** (`com.TomatoLive.Auth`, `com.TomatoLive.User`): Role-based JWT auth (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`), HS256 access tokens, SHA-256 hashed refresh tokens with rotation & reuse detection, JTI revocation on logout, BCrypt passwords, and uniform `ApiErrorResponse` errors.
-- **Restaurants & Menus** (`com.TomatoLive.Restaurant`): Pickup coordinates, average prep times, open/closed/paused status, and `BigDecimal`-priced menu items.
-- **Orders** (`com.TomatoLive.Order`): Strict state machine (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + cancellation rules), unique `(customer_id, idempotency_key)` idempotency, payment gating on `ACCEPTED`, immutable status history, and domain events (`OrderReadyEvent`, `OrderStatusChangedEvent`).
-- **Location Store** (`com.TomatoLive.Location`): In-memory spatial-grid geo index (`~1.1 km` cells) supporting O(1) concurrent writes for 5-second rider pings, Haversine nearest-rider radius search, and a scheduled 60-second offline sweep persisted to Postgres.
-- **Async Dispatch Engine** (`com.TomatoLive.Dispatch`): `OrderReadyEvent` (`AFTER_COMMIT`) enqueues order IDs into a `LinkedBlockingQueue` drained by background worker threads (never inside the HTTP request). Offers expire after 30 seconds and re-enqueue automatically to try the next nearest rider.
-- **Realtime Tracking & ETA** (`com.TomatoLive.Tracking`): `GET /api/orders/:id/track` (SSE) pushes immediate snapshots plus live `status` and `location` events with recalculated ETA.
-- **Payments** (`com.TomatoLive.Payment`): `POST /api/payments/webhook` verifies `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw>")>` in constant time, rejects stale timestamps (replay protection), and processes events idempotently via unique `provider_event_id`.
-- **AI Support** (`com.TomatoLive.Support`): `POST /api/support/ask` answers strictly via tool calls (`lookup_order`, `get_rider_location`, `get_order_history`, `estimate_eta`, `classify_delay`) so it never invents an order status.
-- **Bonus Rate Limiting** (`com.TomatoLive.Common.RateLimitFilter`): Configurable per-client fixed-window limiter returning `429 RATE_LIMITED`.
+- **Auth & Users** (`com.OrderPulse.Auth`, `com.OrderPulse.User`): Role-based JWT auth (`CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`), HS256 access tokens, SHA-256 hashed refresh tokens with rotation & reuse detection, JTI revocation on logout, BCrypt passwords, and uniform `ApiErrorResponse` errors.
+- **Restaurants & Menus** (`com.OrderPulse.Restaurant`): Pickup coordinates, average prep times, open/closed/paused status, and `BigDecimal`-priced menu items.
+- **Orders** (`com.OrderPulse.Order`): Strict state machine (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + cancellation rules), unique `(customer_id, idempotency_key)` idempotency, payment gating on `ACCEPTED`, immutable status history, and domain events (`OrderReadyEvent`, `OrderStatusChangedEvent`).
+- **Location Store** (`com.OrderPulse.Location`): In-memory spatial-grid geo index (`~1.1 km` cells) supporting O(1) concurrent writes for 5-second rider pings, Haversine nearest-rider radius search, and a scheduled 60-second offline sweep persisted to Postgres.
+- **Async Dispatch Engine** (`com.OrderPulse.Dispatch`): `OrderReadyEvent` (`AFTER_COMMIT`) enqueues order IDs into a `LinkedBlockingQueue` drained by background worker threads (never inside the HTTP request). Offers expire after 30 seconds and re-enqueue automatically to try the next nearest rider.
+- **Realtime Tracking & ETA** (`com.OrderPulse.Tracking`): `GET /api/orders/:id/track` (SSE) pushes immediate snapshots plus live `status` and `location` events with recalculated ETA.
+- **Payments** (`com.OrderPulse.Payment`): `POST /api/payments/webhook` verifies `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw>")>` in constant time, rejects stale timestamps (replay protection), and processes events idempotently via unique `provider_event_id`.
+- **AI Support** (`com.OrderPulse.Support`): `POST /api/support/ask` answers strictly via tool calls (`lookup_order`, `get_rider_location`, `get_order_history`, `estimate_eta`, `classify_delay`) so it never invents an order status.
+- **Bonus Rate Limiting** (`com.OrderPulse.Common.RateLimitFilter`): Configurable per-client fixed-window limiter returning `429 RATE_LIMITED`.
 - **OpenAPI Docs**: Interactive Swagger UI at `/docs` and OpenAPI 3.0.3 JSON at `/v3/api-docs`.
 
 ## Required Endpoints & Eval Hooks
