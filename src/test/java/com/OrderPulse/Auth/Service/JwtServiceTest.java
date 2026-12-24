@@ -53,10 +53,12 @@ class JwtServiceTest {
 
         JwtService.JwtClaims claims = jwtService.parseAndValidate(issued.token());
         assertEquals(user.getId(), claims.userId());
-        assertEquals("alice@example.com", claims.email());
         assertEquals(Role.RIDER, claims.role());
         assertEquals(issued.jti(), claims.jti());
         assertTrue(claims.expiresAt().isAfter(Instant.now()));
+
+        String payload = new String(Base64.getUrlDecoder().decode(issued.token().split("\\.")[1]), StandardCharsets.UTF_8);
+        assertTrue(!payload.contains("email") && !payload.contains(user.getEmail()));
     }
 
     @Test

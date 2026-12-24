@@ -63,7 +63,7 @@ public class AuthService {
         );
 
         AuthResponse response = issueTokenPair(user, ipAddress, userAgent);
-        authAuditService.record(user, user.getEmail(), AuthEventType.REGISTER, true, null, ipAddress, userAgent);
+        authAuditService.recordInCurrentTransaction(user, user.getEmail(), AuthEventType.REGISTER, true, null, ipAddress, userAgent);
         return response;
     }
 

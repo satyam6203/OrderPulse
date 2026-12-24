@@ -58,7 +58,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
             AuthenticatedUser principal = new AuthenticatedUser(
                     claims.userId(),
-                    claims.email(),
                     claims.role(),
                     claims.jti(),
                     claims.expiresAt()

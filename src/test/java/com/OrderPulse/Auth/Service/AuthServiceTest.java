@@ -103,7 +103,7 @@ class AuthServiceTest {
         assertEquals("access.jwt.token", response.accessToken());
         assertNotNull(response.refreshToken());
         verify(refreshTokenRepository).save(any(RefreshToken.class));
-        verify(authAuditService).record(eq(activeUser), eq("alice@example.com"), eq(AuthEventType.REGISTER), eq(true), eq(null), eq("127.0.0.1"), eq("JUnit"));
+        verify(authAuditService).recordInCurrentTransaction(eq(activeUser), eq("alice@example.com"), eq(AuthEventType.REGISTER), eq(true), eq(null), eq("127.0.0.1"), eq("JUnit"));
     }
 
     @Test
@@ -204,7 +204,7 @@ class AuthServiceTest {
                 .expiresAt(Instant.now().plusSeconds(3600))
                 .build();
         AuthenticatedUser current = new AuthenticatedUser(
-                activeUser.getId(), activeUser.getEmail(), Role.CUSTOMER, "jti-abc", Instant.now().plusSeconds(600)
+                activeUser.getId(), Role.CUSTOMER, "jti-abc", Instant.now().plusSeconds(600)
         );
 
         when(refreshTokenRepository.findByTokenHash(TokenHasher.sha256Hex(rawRefresh)))
@@ -223,7 +223,7 @@ class AuthServiceTest {
     @Test
     void changePasswordUpdatesHashAndRevokesSessions() {
         AuthenticatedUser current = new AuthenticatedUser(
-                activeUser.getId(), activeUser.getEmail(), Role.CUSTOMER, "jti-xyz", Instant.now().plusSeconds(600)
+                activeUser.getId(), Role.CUSTOMER, "jti-xyz", Instant.now().plusSeconds(600)
         );
         when(userService.getUserEntityById(activeUser.getId())).thenReturn(activeUser);
         when(passwordEncoder.matches("oldPass123", "hashed")).thenReturn(true);

@@ -56,7 +56,6 @@ public class JwtService {
         payload.put("iss", jwtProperties.getIssuer());
         payload.put("sub", user.getId().toString());
         payload.put("jti", jti);
-        payload.put("email", user.getEmail());
         payload.put("role", user.getRole().name());
         payload.put("iat", now.getEpochSecond());
         payload.put("exp", expiresAt.getEpochSecond());
@@ -121,7 +120,6 @@ public class JwtService {
 
         return new JwtClaims(
                 userId,
-                asRequiredString(payload, "email"),
                 role,
                 asRequiredString(payload, "jti"),
                 issuedAt,
@@ -178,7 +176,6 @@ public class JwtService {
 
     public record JwtClaims(
             UUID userId,
-            String email,
             Role role,
             String jti,
             Instant issuedAt,

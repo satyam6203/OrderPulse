@@ -25,6 +25,31 @@ public class AuthAuditService {
             String ipAddress,
             String userAgent
     ) {
+        saveEntry(user, email, eventType, success, failureReason, ipAddress, userAgent);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void recordInCurrentTransaction(
+            User user,
+            String email,
+            AuthEventType eventType,
+            boolean success,
+            String failureReason,
+            String ipAddress,
+            String userAgent
+    ) {
+        saveEntry(user, email, eventType, success, failureReason, ipAddress, userAgent);
+    }
+
+    private void saveEntry(
+            User user,
+            String email,
+            AuthEventType eventType,
+            boolean success,
+            String failureReason,
+            String ipAddress,
+            String userAgent
+    ) {
         AuthAuditLog entry = AuthAuditLog.builder()
                 .user(user)
                 .email(email != null ? email : (user != null ? user.getEmail() : null))
