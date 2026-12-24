@@ -8,4 +8,6 @@ import java.util.UUID;
 public interface PaymentEventRepository extends JpaRepository<PaymentEvent, UUID> {
 
     boolean existsByProviderEventId(String providerEventId);
+
+    boolean existsByOrderId(UUID orderId);
 }

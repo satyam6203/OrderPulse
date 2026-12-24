@@ -11,8 +11,11 @@ Backend for **Tomato Live**: order dispatch, high-frequency rider location inges
 - **Async Dispatch Engine** (`com.OrderPulse.Dispatch`): `OrderReadyEvent` (`AFTER_COMMIT`) enqueues order IDs into a `LinkedBlockingQueue` drained by background worker threads (never inside the HTTP request). Offers expire after 30 seconds and re-enqueue automatically to try the next nearest rider.
 - **Realtime Tracking & ETA** (`com.OrderPulse.Tracking`): `GET /api/orders/:id/track` (SSE) pushes immediate snapshots plus live `status` and `location` events with recalculated ETA.
 - **Payments** (`com.OrderPulse.Payment`): `POST /api/payments/webhook` verifies `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw>")>` in constant time, rejects stale timestamps (replay protection), and processes events idempotently via unique `provider_event_id`.
-- **AI Support** (`com.OrderPulse.Support`): `POST /api/support/ask` answers strictly via tool calls (`lookup_order`, `get_rider_location`, `get_order_history`, `estimate_eta`, `classify_delay`) so it never invents an order status.
-- **Bonus Rate Limiting** (`com.OrderPulse.Common.RateLimitFilter`): Configurable per-client fixed-window limiter returning `429 RATE_LIMITED`.
+- **AI Delivery Intelligence** (`com.OrderPulse.Ai`, Spring AI `2.0.0`):
+  - **Customer Delivery Assistant** (`POST /api/support/ask`, `GET /api/support/history`): Uses Spring AI `ChatClient` with `@Tool` calling (`getOrderDetails`, `getRestaurantStatus`, `getRiderLocation`, `getOrderETA`, `getDispatchStatus`, `getPaymentStatus`) strictly authorized via `ToolContext`, with prompt-injection delimiters, timeouts, controlled retries, and grounded fallback when AI is disabled or unavailable.
+  - **Async Delay Classification** (`DelayAnalysisService`): Runs asynchronously on `aiExecutor` (`AFTER_COMMIT`), never blocking order creation or dispatch workers. Classifies into `RESTAURANT_DELAY`, `RIDER_UNAVAILABLE`, `POSSIBLE_TRAFFIC`, `LOCATION_STALE`, `HIGH_DEMAND`, `DISPATCH_DELAY`, or `UNKNOWN`, deduplicates by `(order_id, event_reference)`, and stores results in `delay_analyses` with verified facts separated from model estimates.
+  - **Admin Operations Intelligence** (`POST /api/admin/ai/ask`, `GET /api/admin/ai/delays`, `GET /api/admin/ai/insights`, `POST /api/admin/ai/analyze/{orderId}`): Strictly `ADMIN`-only, powered by aggregated backend metrics and controlled tools (no arbitrary SQL).
+- **Bonus Rate Limiting** (`com.OrderPulse.Common.RateLimitFilter`): Configurable per-client fixed-window limiter returning `429 RATE_LIMITED`, with a dedicated tighter limit (`AI_RATE_LIMIT_PER_MINUTE`) for AI endpoints.
 - **OpenAPI Docs**: Interactive Swagger UI at `/docs` and OpenAPI 3.0.3 JSON at `/v3/api-docs`.
 
 ## Required Endpoints & Eval Hooks
@@ -30,7 +33,12 @@ Backend for **Tomato Live**: order dispatch, high-frequency rider location inges
 | `GET /api/riders/:id/offers` | Returns `{"offers": [{"offer_id", "order_id"}]}` |
 | `POST /api/riders/:id/offers/:offerId/accept` | Atomically accept dispatch offer |
 | `POST /api/payments/webhook` | Signed payment webhook (`whsec_aiopen_r2_test`) |
-| `POST /api/support/ask` | Grounded order Q&A and delay classification |
+| `POST /api/support/ask` | Grounded Spring AI customer delivery assistant (tool calling) |
+| `GET /api/support/history` | Authenticated customer's support history |
+| `POST /api/admin/ai/ask` | ADMIN operations intelligence Q&A |
+| `GET /api/admin/ai/delays` | ADMIN paginated delay classifications |
+| `GET /api/admin/ai/insights` | ADMIN aggregated operational metrics |
+| `POST /api/admin/ai/analyze/{orderId}` | ADMIN trigger idempotent delay classification |
 | `GET /docs` | Swagger UI OpenAPI documentation |
 
 ## Environment Variables
@@ -48,6 +56,63 @@ RIDER_OFFLINE_AFTER_SECONDS=60
 DISPATCH_OFFER_TIMEOUT_SECONDS=30
 RATE_LIMIT_ENABLED=true
 RATE_LIMIT_PER_MINUTE=600
+AI_RATE_LIMIT_PER_MINUTE=60
+
+# Optional Spring AI / Google Gemini settings (never commit real API keys)
+AI_ENABLED=false
+GEMINI_API_KEY=
+AI_MODEL=gemini-2.5-flash
+AI_TEMPERATURE=0.1
+AI_TIMEOUT_SECONDS=15
+AI_MAX_RETRIES=1
+```
+
+## Database Migration for AI Tables
+
+Development uses `spring.jpa.hibernate.ddl-auto=update`. For explicit PostgreSQL migrations in production, run:
+
+```sql
+-- See src/main/resources/db/migration/V1__create_ai_tables.sql
+```
+
+## AI Safety, Grounding & Fallback
+
+- **Authorization inside tools:** Every `@Tool` method verifies the JWT-derived `AuthenticatedUser` and `authorizedOrderId` from Spring AI `ToolContext`. Prompt injection cannot trick the model into reading another customer's order or calling admin tools.
+- **No hallucinations:** Customer questions are wrapped in `<customer_question>` delimiters, tools never run arbitrary SQL, and missing rider locations or ETAs are explicitly reported as unavailable.
+- **Non-blocking & resilient:** Delay analysis runs asynchronously on `aiExecutor` after DB commit — never inside HTTP order creation, dispatch workers, or 5-second location pings. If `AI_ENABLED=false` or the provider times out/fails, endpoints fall back gracefully to verified live tool data (`LIVE_ORDER_DATA` / `LIVE_ORDER_DATA_FALLBACK`).
+
+### Example AI Responses
+
+`POST /api/support/ask`:
+```json
+{
+  "orderId": "e9c2...",
+  "answer": "Order e9c2... from Tomato Kitchen is currently READY. No delivery rider has been assigned yet. Estimated ETA: 12 minutes. Delay reason: RIDER_UNAVAILABLE (finding an available rider).",
+  "orderStatus": "READY",
+  "status": "READY",
+  "eta": 12,
+  "etaMinutes": 12,
+  "delayReason": "RIDER_UNAVAILABLE",
+  "source": "LIVE_ORDER_DATA",
+  "grounded": true,
+  "toolCalls": [...]
+}
+```
+
+`POST /api/admin/ai/analyze/{orderId}`:
+```json
+{
+  "orderId": "e9c2...",
+  "eventReference": "MANUAL",
+  "orderStatus": "READY",
+  "delayDetected": true,
+  "reason": "RESTAURANT_DELAY",
+  "confidence": 0.98,
+  "explanation": "Restaurant preparation took 25 min, exceeding the expected 10 min.",
+  "recommendedAction": "Notify restaurant operations to verify kitchen throughput",
+  "analysisSource": "VERIFIED_RULES",
+  "verifiedFacts": "status=READY, actualPrepMin=25, expectedPrepMin=10, ..."
+}
 ```
 
 ## Walkthrough Notes

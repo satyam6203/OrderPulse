@@ -49,7 +49,12 @@ public class OpenApiDocsController {
                     "responses": { "200": { "description": "Processed or duplicate" }, "401": { "description": "Invalid or replayed signature" } }
                   }
                 },
-                "/api/support/ask": { "post": { "tags": ["AI Support"], "summary": "Grounded order Q&A and delay classification via tool calls", "responses": { "200": { "description": "OK" } } } },
+                "/api/support/ask": { "post": { "tags": ["AI Support"], "summary": "Grounded Spring AI customer delivery assistant with tool calling", "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" } } } },
+                "/api/support/history": { "get": { "tags": ["AI Support"], "summary": "Authenticated customer's support conversation history", "responses": { "200": { "description": "OK" } } } },
+                "/api/admin/ai/ask": { "post": { "tags": ["AI Admin"], "summary": "ADMIN operations intelligence Q&A grounded in aggregated metrics", "responses": { "200": { "description": "OK" }, "403": { "description": "ADMIN required" } } } },
+                "/api/admin/ai/delays": { "get": { "tags": ["AI Admin"], "summary": "ADMIN list of classified delivery delays", "responses": { "200": { "description": "OK" }, "403": { "description": "ADMIN required" } } } },
+                "/api/admin/ai/insights": { "get": { "tags": ["AI Admin"], "summary": "ADMIN aggregated delivery delay and demand insights", "responses": { "200": { "description": "OK" }, "403": { "description": "ADMIN required" } } } },
+                "/api/admin/ai/analyze/{orderId}": { "post": { "tags": ["AI Admin"], "summary": "ADMIN trigger idempotent delay classification for an order", "responses": { "200": { "description": "OK" }, "403": { "description": "ADMIN required" } } } },
                 "/api/eval/actors": { "post": { "tags": ["Eval"], "summary": "Seed riders, restaurants, and customers (requires EVAL_ENABLED=true)", "responses": { "200": { "description": "OK" } } } }
               },
               "components": {

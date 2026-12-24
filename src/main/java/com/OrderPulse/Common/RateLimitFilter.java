@@ -31,16 +31,19 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private final ObjectMapper objectMapper;
     private final boolean enabled;
     private final int maxRequestsPerMinute;
+    private final int aiMaxRequestsPerMinute;
     private final ConcurrentHashMap<String, WindowCounter> counters = new ConcurrentHashMap<>();
 
     public RateLimitFilter(
             ObjectMapper objectMapper,
             @Value("${app.rate-limit.enabled:true}") boolean enabled,
-            @Value("${app.rate-limit.requests-per-minute:600}") int maxRequestsPerMinute
+            @Value("${app.rate-limit.requests-per-minute:600}") int maxRequestsPerMinute,
+            @Value("${app.rate-limit.ai-requests-per-minute:60}") int aiMaxRequestsPerMinute
     ) {
         this.objectMapper = objectMapper;
         this.enabled = enabled;
         this.maxRequestsPerMinute = maxRequestsPerMinute;
+        this.aiMaxRequestsPerMinute = aiMaxRequestsPerMinute;
     }
 
     @Override
@@ -55,7 +58,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
-        String key = resolveClientKey(request);
+        String path = request.getRequestURI();
+        boolean isAiEndpoint = path.equals("/api/support/ask") || path.startsWith("/api/admin/ai/");
+        int limit = isAiEndpoint ? aiMaxRequestsPerMinute : maxRequestsPerMinute;
+        String bucket = isAiEndpoint ? "ai:" : "api:";
+        String key = bucket + resolveClientKey(request);
         long now = System.currentTimeMillis();
 
         WindowCounter counter = counters.compute(key, (k, existing) -> {
@@ -66,10 +73,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
         });
 
         int count = counter.count.incrementAndGet();
-        response.setHeader("X-RateLimit-Limit", String.valueOf(maxRequestsPerMinute));
-        response.setHeader("X-RateLimit-Remaining", String.valueOf(Math.max(0, maxRequestsPerMinute - count)));
+        response.setHeader("X-RateLimit-Limit", String.valueOf(limit));
+        response.setHeader("X-RateLimit-Remaining", String.valueOf(Math.max(0, limit - count)));
 
-        if (count > maxRequestsPerMinute) {
+        if (count > limit) {
             ApiErrorResponse body = new ApiErrorResponse(
                     Instant.now(),
                     HttpStatus.TOO_MANY_REQUESTS.value(),
