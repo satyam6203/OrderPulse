@@ -40,7 +40,8 @@ public class OpenApiDocsController {
                 "/api/orders/{id}/track": { "get": { "tags": ["Tracking"], "summary": "Subscribe to live SSE stream (status, rider location, ETA)", "responses": { "200": { "description": "text/event-stream" } } } },
                 "/api/riders/{id}/location": { "post": { "tags": ["Riders"], "summary": "Ingest rider location ping (every 5s; silent 60s -> OFFLINE)", "responses": { "200": { "description": "OK" } } } },
                 "/api/riders/{id}/offers": { "get": { "tags": ["Dispatch"], "summary": "Get active pending dispatch offers for rider", "responses": { "200": { "description": "OK" } } } },
-                "/api/riders/{id}/offers/{offerId}/accept": { "post": { "tags": ["Dispatch"], "summary": "Atomically accept dispatch offer (race-safe, 30s TTL)", "responses": { "200": { "description": "Accepted" }, "409": { "description": "Expired, already assigned, or at capacity" } } } },
+                "/api/riders/{id}/offers/{offerId}/accept": { "post": { "tags": ["Dispatch"], "summary": "Atomically accept dispatch offer (race-safe, 30s TTL, supports route batching)", "responses": { "200": { "description": "Accepted" }, "409": { "description": "Expired, already assigned, or at capacity" } } } },
+                "/api/dispatch/surge": { "get": { "tags": ["Dispatch"], "summary": "Current surge multiplier, waiting orders, and effective dispatch radius/timeout", "responses": { "200": { "description": "OK" } } } },
                 "/api/payments/webhook": {
                   "post": {
                     "tags": ["Payments"],

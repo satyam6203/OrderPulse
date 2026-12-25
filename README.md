@@ -8,7 +8,11 @@ Backend for **Tomato Live**: order dispatch, high-frequency rider location inges
 - **Restaurants & Menus** (`com.OrderPulse.Restaurant`): Pickup coordinates, average prep times, open/closed/paused status, and `BigDecimal`-priced menu items.
 - **Orders** (`com.OrderPulse.Order`): Strict state machine (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + cancellation rules), unique `(customer_id, idempotency_key)` idempotency, payment gating on `ACCEPTED`, immutable status history, and domain events (`OrderReadyEvent`, `OrderStatusChangedEvent`).
 - **Location Store** (`com.OrderPulse.Location`): In-memory spatial-grid geo index (`~1.1 km` cells) supporting O(1) concurrent writes for 5-second rider pings, Haversine nearest-rider radius search, and a scheduled 60-second offline sweep persisted to Postgres.
-- **Async Dispatch Engine** (`com.OrderPulse.Dispatch`): `OrderReadyEvent` (`AFTER_COMMIT`) enqueues order IDs into a `LinkedBlockingQueue` drained by background worker threads (never inside the HTTP request). Offers expire after 30 seconds and re-enqueue automatically to try the next nearest rider.
+- **Async Dispatch Engine** (`com.OrderPulse.Dispatch`): `OrderReadyEvent` (`AFTER_COMMIT`) enqueues order IDs into a `LinkedBlockingQueue` drained by background worker threads (never inside the HTTP request). Offers expire after 30 seconds and re-enqueue automatically to try the next nearest rider; a scheduled retry sweep re-enqueues any unassigned `READY` orders left behind during temporary rider shortages.
+- **Bonus Features (All 3 Implemented)**:
+  - **Route Batching:** Riders carrying 1 active order with spare capacity receive a scoring bonus for a 2nd order with pickup within `1.5 km` and dropoff within `2.5 km`, tracked via `batched` and `batchedWithOrderId`.
+  - **Surge-Aware Assignment** (`GET /api/dispatch/surge`): Dynamically raises `surgeMultiplier` (`1.0x–2.5x`) based on `waitingReadyOrders / max(1, onlineRiders)`, expanding the initial search radius and tightening offer timeout under high load.
+  - **Rate Limiting** (`com.OrderPulse.Common.RateLimitFilter`): Configurable per-client fixed-window limiter returning `429 RATE_LIMITED`, with a dedicated tighter limit (`AI_RATE_LIMIT_PER_MINUTE`) for AI endpoints.
 - **Realtime Tracking & ETA** (`com.OrderPulse.Tracking`): `GET /api/orders/:id/track` (SSE) pushes immediate snapshots plus live `status` and `location` events with recalculated ETA.
 - **Payments** (`com.OrderPulse.Payment`): `POST /api/payments/webhook` verifies `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw>")>` in constant time, rejects stale timestamps (replay protection), and processes events idempotently via unique `provider_event_id`.
 - **AI Delivery Intelligence** (`com.OrderPulse.Ai`, Spring AI `2.0.0`):
@@ -31,7 +35,8 @@ Backend for **Tomato Live**: order dispatch, high-frequency rider location inges
 | `GET /api/orders/:id/track` | Subscribe to live SSE updates (`snapshot`, `status`, `location`) |
 | `POST /api/riders/:id/location` | Ingest rider location ping |
 | `GET /api/riders/:id/offers` | Returns `{"offers": [{"offer_id", "order_id"}]}` |
-| `POST /api/riders/:id/offers/:offerId/accept` | Atomically accept dispatch offer |
+| `POST /api/riders/:id/offers/:offerId/accept` | Atomically accept dispatch offer (supports batching) |
+| `GET /api/dispatch/surge` | Live surge multiplier and effective dispatch settings |
 | `POST /api/payments/webhook` | Signed payment webhook (`whsec_aiopen_r2_test`) |
 | `POST /api/support/ask` | Grounded Spring AI customer delivery assistant (tool calling) |
 | `GET /api/support/history` | Authenticated customer's support history |

@@ -1,9 +1,11 @@
 package com.OrderPulse.Dispatch.Service;
 
 import com.OrderPulse.Auth.DTO.AuthenticatedUser;
+import com.OrderPulse.Common.GeoUtils;
 import com.OrderPulse.Dispatch.DTO.AcceptOfferResponse;
 import com.OrderPulse.Dispatch.DTO.OfferSummary;
 import com.OrderPulse.Dispatch.DTO.RiderOffersResponse;
+import com.OrderPulse.Dispatch.DTO.SurgeStatusResponse;
 import com.OrderPulse.Dispatch.Enums.OfferStatus;
 import com.OrderPulse.Dispatch.Exception.OfferConflictException;
 import com.OrderPulse.Dispatch.Exception.OfferNotFoundException;
@@ -32,6 +34,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -42,6 +45,14 @@ import java.util.UUID;
 @Slf4j
 @RequiredArgsConstructor
 public class DispatchService {
+
+    private static final double BATCH_PICKUP_MAX_KM = 1.5;
+    private static final double BATCH_DROPOFF_MAX_KM = 2.5;
+    private static final double BATCH_DISTANCE_BONUS_KM = 1.5;
+    private static final Set<OrderStatus> ACTIVE_BATCHABLE_STATUSES = EnumSet.of(
+            OrderStatus.READY,
+            OrderStatus.PICKED_UP
+    );
 
     private final DispatchOfferRepository offerRepository;
     private final OrderRepository orderRepository;
@@ -76,28 +87,29 @@ public class DispatchService {
             excludedRiders.add(prev.getRiderId());
         }
 
-        Restaurant restaurant = order.getRestaurant();
-        double pickupLat = restaurant.getLatitude();
-        double pickupLng = restaurant.getLongitude();
-
-        NearbyRider chosen = findBestAvailableRider(pickupLat, pickupLng, excludedRiders);
+        SurgeStatusResponse surge = computeSurgeStatus();
+        CandidateSelection chosen = findBestAvailableRider(order, excludedRiders, surge.effectiveInitialRadiusKm());
         if (chosen == null) {
-            log.debug("No available rider currently found for order {}", orderId);
+            log.debug("No available rider currently found for order {} (will retry on sweep)", orderId);
             return Optional.empty();
         }
 
         DispatchOffer offer = DispatchOffer.builder()
                 .orderId(orderId)
-                .riderId(chosen.riderId())
+                .riderId(chosen.rider().riderId())
                 .status(OfferStatus.PENDING)
-                .distanceKm(chosen.distanceKm())
+                .distanceKm(chosen.rider().distanceKm())
+                .batched(chosen.batched())
+                .batchedWithOrderId(chosen.batchedWithOrderId())
+                .surgeMultiplier(surge.surgeMultiplier())
                 .offeredAt(now)
-                .expiresAt(now.plusSeconds(offerTimeoutSeconds))
+                .expiresAt(now.plusSeconds(surge.effectiveOfferTimeoutSeconds()))
                 .build();
 
         DispatchOffer saved = offerRepository.save(offer);
-        log.info("Offered order {} to rider {} ({} km away, expires at {})",
-                orderId, chosen.riderId(), String.format("%.2f", chosen.distanceKm()), saved.getExpiresAt());
+        log.info("Offered order {} to rider {} ({} km, batched={}, surge={}x, expires at {})",
+                orderId, chosen.rider().riderId(), String.format("%.2f", chosen.rider().distanceKm()),
+                saved.isBatched(), surge.surgeMultiplier(), saved.getExpiresAt());
         return Optional.of(saved);
     }
 
@@ -177,7 +189,40 @@ public class DispatchService {
                 orderId, order.getStatus(), order.getStatus(), riderId, now
         ));
 
-        return new AcceptOfferResponse(offer.getId(), orderId, riderId, offer.getStatus(), now);
+        return new AcceptOfferResponse(
+                offer.getId(),
+                orderId,
+                riderId,
+                offer.getStatus(),
+                offer.isBatched(),
+                offer.getBatchedWithOrderId(),
+                offer.getSurgeMultiplier(),
+                now
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public SurgeStatusResponse computeSurgeStatus() {
+        long waitingReady = orderRepository.countByStatusAndRiderIdIsNull(OrderStatus.READY);
+        int onlineRiders = locationService.getActiveIndexedCount();
+        double ratio = (double) waitingReady / Math.max(1, onlineRiders);
+        double rawMultiplier = ratio <= 0.5 ? 1.0 : Math.min(2.5, 1.0 + (ratio - 0.5) * 0.5);
+        double multiplier = Math.round(rawMultiplier * 100.0) / 100.0;
+        boolean surgeActive = multiplier > 1.25;
+
+        double effectiveRadius = Math.min(maxRadiusKm, initialRadiusKm * (surgeActive ? multiplier : 1.0));
+        long effectiveTimeout = surgeActive
+                ? Math.max(15L, Math.round(offerTimeoutSeconds / Math.min(1.5, multiplier)))
+                : offerTimeoutSeconds;
+
+        return new SurgeStatusResponse(
+                multiplier,
+                surgeActive,
+                waitingReady,
+                onlineRiders,
+                Math.round(effectiveRadius * 100.0) / 100.0,
+                effectiveTimeout
+        );
     }
 
     @Transactional(readOnly = true)
@@ -211,6 +256,21 @@ public class DispatchService {
         return expired.size();
     }
 
+    @Scheduled(fixedDelay = 3000)
+    @Transactional(readOnly = true)
+    public int retryUnassignedReadyOrders() {
+        Instant now = Instant.now();
+        List<Order> unassigned = orderRepository.findByStatusAndRiderIdIsNull(OrderStatus.READY);
+        int enqueued = 0;
+        for (Order order : unassigned) {
+            if (!offerRepository.existsByOrderIdAndStatusAndExpiresAtAfter(order.getId(), OfferStatus.PENDING, now)) {
+                dispatchQueueWorker.enqueue(order.getId());
+                enqueued++;
+            }
+        }
+        return enqueued;
+    }
+
     @EventListener
     @Transactional
     public void onOrderStatusChanged(OrderStatusChangedEvent event) {
@@ -227,17 +287,47 @@ public class DispatchService {
         }
     }
 
-    private NearbyRider findBestAvailableRider(double pickupLat, double pickupLng, Set<UUID> excludedRiders) {
-        double radius = initialRadiusKm;
+    private CandidateSelection findBestAvailableRider(
+            Order targetOrder,
+            Set<UUID> excludedRiders,
+            double startRadiusKm
+    ) {
+        Restaurant targetRestaurant = targetOrder.getRestaurant();
+        double pickupLat = targetRestaurant.getLatitude();
+        double pickupLng = targetRestaurant.getLongitude();
+        double radius = startRadiusKm;
+
         while (radius <= maxRadiusKm + 0.001) {
             List<NearbyRider> candidates = locationService.findNearestRiders(
                     pickupLat, pickupLng, radius, 25, excludedRiders
             );
+            CandidateSelection best = null;
             for (NearbyRider candidate : candidates) {
                 Rider rider = riderRepository.findById(candidate.riderId()).orElse(null);
-                if (rider != null && rider.hasCapacity()) {
-                    return candidate;
+                if (rider == null || !rider.hasCapacity()) {
+                    continue;
                 }
+
+                UUID batchOrderId = null;
+                double effectiveScore = candidate.distanceKm();
+
+                // Bonus: route-compatible batching when rider is carrying an active order with spare capacity
+                if (rider.getActiveOrderCount() > 0) {
+                    batchOrderId = findCompatibleBatchOrderId(rider.getId(), targetOrder);
+                    if (batchOrderId != null) {
+                        effectiveScore = Math.max(0.0, candidate.distanceKm() - BATCH_DISTANCE_BONUS_KM);
+                    }
+                }
+
+                CandidateSelection current = new CandidateSelection(
+                        candidate, batchOrderId != null, batchOrderId, effectiveScore
+                );
+                if (best == null || current.effectiveDistanceKm() < best.effectiveDistanceKm()) {
+                    best = current;
+                }
+            }
+            if (best != null) {
+                return best;
             }
             if (radius >= maxRadiusKm) {
                 break;
@@ -245,5 +335,33 @@ public class DispatchService {
             radius = Math.min(maxRadiusKm, radius * 2.0);
         }
         return null;
+    }
+
+    private UUID findCompatibleBatchOrderId(UUID riderId, Order newOrder) {
+        List<Order> activeOrders = orderRepository.findByRiderIdAndStatusIn(riderId, ACTIVE_BATCHABLE_STATUSES);
+        Restaurant newPickup = newOrder.getRestaurant();
+        for (Order existing : activeOrders) {
+            Restaurant existingPickup = existing.getRestaurant();
+            double pickupGapKm = GeoUtils.haversineKm(
+                    existingPickup.getLatitude(), existingPickup.getLongitude(),
+                    newPickup.getLatitude(), newPickup.getLongitude()
+            );
+            double dropoffGapKm = GeoUtils.haversineKm(
+                    existing.getDeliveryLatitude(), existing.getDeliveryLongitude(),
+                    newOrder.getDeliveryLatitude(), newOrder.getDeliveryLongitude()
+            );
+            if (pickupGapKm <= BATCH_PICKUP_MAX_KM && dropoffGapKm <= BATCH_DROPOFF_MAX_KM) {
+                return existing.getId();
+            }
+        }
+        return null;
+    }
+
+    private record CandidateSelection(
+            NearbyRider rider,
+            boolean batched,
+            UUID batchedWithOrderId,
+            double effectiveDistanceKm
+    ) {
     }
 }

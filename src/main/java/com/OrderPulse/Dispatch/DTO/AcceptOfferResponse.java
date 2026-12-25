@@ -10,6 +10,9 @@ public record AcceptOfferResponse(
         UUID orderId,
         UUID riderId,
         OfferStatus offerStatus,
+        boolean batched,
+        UUID batchedWithOrderId,
+        Double surgeMultiplier,
         Instant respondedAt
 ) {
 }

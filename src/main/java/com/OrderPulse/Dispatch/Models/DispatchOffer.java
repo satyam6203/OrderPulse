@@ -63,6 +63,16 @@ public class DispatchOffer {
     @Column(name = "distance_km")
     private Double distanceKm;
 
+    @Builder.Default
+    @Column(name = "batched", nullable = false)
+    private boolean batched = false;
+
+    @Column(name = "batched_with_order_id")
+    private UUID batchedWithOrderId;
+
+    @Column(name = "surge_multiplier")
+    private Double surgeMultiplier;
+
     @Column(name = "offered_at", nullable = false, updatable = false)
     private Instant offeredAt;
 
