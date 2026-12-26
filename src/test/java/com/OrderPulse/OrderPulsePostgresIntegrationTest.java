@@ -37,9 +37,10 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -101,9 +102,10 @@ class OrderPulsePostgresIntegrationTest {
 
     @Test
     void parallelAcceptsNeverDoubleAssignOrderOrExceedCapacity() throws Exception {
-        Seed seed = seedRestaurantAndCustomer("race");
-        Rider r1 = seedRider("race-r1", 1, 12.97, 77.59);
-        Rider r2 = seedRider("race-r2", 1, 12.97, 77.59);
+        // Isolated zone near (10, 10)
+        Seed seed = seedRestaurantAndCustomer("race", 10.0, 10.0);
+        Rider r1 = seedRider("race-r1", 1, 10.0, 10.0);
+        Rider r2 = seedRider("race-r2", 1, 10.0, 10.0);
         Order order = seedReadyOrder(seed);
 
         Instant exp = Instant.now().plusSeconds(30);
@@ -132,10 +134,11 @@ class OrderPulsePostgresIntegrationTest {
     }
 
     @Test
-    void acceptAfterTimeoutReturnsConflictAndMovesToNextRider() {
-        Seed seed = seedRestaurantAndCustomer("timeout");
-        Rider r1 = seedRider("to-r1", 2, 12.9701, 77.5901);
-        Rider r2 = seedRider("to-r2", 2, 12.9710, 77.5910);
+    void acceptAfterTimeoutReturnsConflictAndMovesToNextRider() throws Exception {
+        // Isolated zone near (20, 20)
+        Seed seed = seedRestaurantAndCustomer("timeout", 20.0, 20.0);
+        Rider r1 = seedRider("to-r1", 2, 20.0001, 20.0001);
+        Rider r2 = seedRider("to-r2", 2, 20.0010, 20.0010);
         Order order = seedReadyOrder(seed);
 
         DispatchOffer expired = offerRepository.save(DispatchOffer.builder()
@@ -147,29 +150,52 @@ class OrderPulsePostgresIntegrationTest {
                 .isInstanceOf(OfferConflictException.class);
         assertThat(offerRepository.findById(expired.getId()).orElseThrow().getStatus()).isEqualTo(OfferStatus.EXPIRED);
 
-        Optional<DispatchOffer> next = dispatchService.dispatchOrder(order.getId());
-        assertThat(next).isPresent();
-        assertThat(next.get().getRiderId()).isEqualTo(r2.getId());
+        // Background dispatch-worker may have already picked up the after-commit enqueue!
+        Optional<DispatchOffer> nextOffer = Optional.empty();
+        for (int i = 0; i < 20; i++) {
+            nextOffer = offerRepository.findByOrderId(order.getId()).stream()
+                    .filter(o -> o.getStatus() == OfferStatus.PENDING)
+                    .findFirst();
+            if (nextOffer.isPresent()) {
+                break;
+            }
+            nextOffer = dispatchService.dispatchOrder(order.getId());
+            if (nextOffer.isPresent()) {
+                break;
+            }
+            Thread.sleep(100);
+        }
+
+        assertThat(nextOffer).isPresent();
+        assertThat(nextOffer.get().getRiderId()).isEqualTo(r2.getId());
     }
 
     @Test
     void dispatchSkipsNearest25FullRidersAndOffersRider26() {
-        Seed seed = seedRestaurantAndCustomer("cap26");
+        // Isolated zone near (30, 30) so no rider from other tests interferes
+        Seed seed = seedRestaurantAndCustomer("cap26", 30.0, 30.0);
         for (int i = 0; i < 25; i++) {
-            seedRider("full-" + i, 1, 12.97 + i * 0.0001, 77.59, 1);
+            seedRider("full-" + i, 1, 30.0 + i * 0.0001, 30.0, 1);
         }
-        Rider free = seedRider("free-26", 2, 12.98, 77.60, 0);
+        Rider free = seedRider("free-26", 2, 30.01, 30.01, 0);
         Order order = seedReadyOrder(seed);
 
         Optional<DispatchOffer> offer = dispatchService.dispatchOrder(order.getId());
+        if (offer.isEmpty()) {
+            // In case async dispatch worker beat us to it, read the persisted offer
+            offer = offerRepository.findByOrderId(order.getId()).stream()
+                    .filter(o -> o.getStatus() == OfferStatus.PENDING)
+                    .findFirst();
+        }
         assertThat(offer).isPresent();
         assertThat(offer.get().getRiderId()).isEqualTo(free.getId());
     }
 
     @Test
     void concurrentLocationPingsDoNotCollideWithAcceptVersion() throws Exception {
-        Seed seed = seedRestaurantAndCustomer("pingrace");
-        Rider r = seedRider("pr-r1", 2, 12.97, 77.59);
+        // Isolated zone near (40, 40)
+        Seed seed = seedRestaurantAndCustomer("pingrace", 40.0, 40.0);
+        Rider r = seedRider("pr-r1", 2, 40.0, 40.0);
         Order order = seedReadyOrder(seed);
         DispatchOffer offer = offerRepository.save(DispatchOffer.builder()
                 .orderId(order.getId()).riderId(r.getId()).status(OfferStatus.PENDING)
@@ -179,7 +205,7 @@ class OrderPulsePostgresIntegrationTest {
             List<Future<?>> futures = new ArrayList<>();
             for (int i = 0; i < 10; i++) {
                 final int idx = i;
-                futures.add(pool.submit(() -> locationService.recordLocation(r.getId(), 12.97 + idx * 0.0005, 77.59)));
+                futures.add(pool.submit(() -> locationService.recordLocation(r.getId(), 40.0 + idx * 0.0005, 40.0)));
             }
             AuthenticatedUser actor = new AuthenticatedUser(r.getId(), Role.RIDER, "jp", Instant.now().plusSeconds(60));
             Future<?> accept = pool.submit(() -> dispatchService.acceptOffer(actor, r.getId(), offer.getId()));
@@ -194,12 +220,13 @@ class OrderPulsePostgresIntegrationTest {
 
     @Test
     void illegalTransitionsAndConcurrentIdempotencyKey() throws Exception {
-        Seed seed = seedRestaurantAndCustomer("idem");
+        // Isolated zone near (50, 50)
+        Seed seed = seedRestaurantAndCustomer("idem", 50.0, 50.0);
         AuthenticatedUser cust = new AuthenticatedUser(seed.customer().getId(), Role.CUSTOMER, "jc", Instant.now().plusSeconds(60));
         CreateOrderRequest req = new CreateOrderRequest(
                 seed.restaurant().getId(),
                 List.of(new OrderItemRequest(seed.item().getId(), 1)),
-                null, "Addr", 12.98, 77.60, null
+                null, "Addr", 50.01, 50.01, null
         );
         String key = "idem-" + UUID.randomUUID();
         List<UUID> ids = new ArrayList<>();
@@ -222,7 +249,8 @@ class OrderPulsePostgresIntegrationTest {
 
     @Test
     void webhooksRejectForgedExpiredReplayedMissingAndMismatchedAmount() {
-        Seed seed = seedRestaurantAndCustomer("wh");
+        // Isolated zone near (60, 60)
+        Seed seed = seedRestaurantAndCustomer("wh", 60.0, 60.0);
         Order order = seedPlacedOrder(seed);
         String okBody = "{\"id\":\"evt_tc_1\",\"type\":\"payment.succeeded\",\"data\":{\"order_id\":\""
                 + order.getId() + "\",\"amount\":" + order.getTotal() + "}}";
@@ -263,7 +291,7 @@ class OrderPulsePostgresIntegrationTest {
                                 + "@test.com\",\"password\":\"Password123!\",\"role\":\"CUSTOMER\"}"))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
-        String token = new tools.jackson.databind.ObjectMapper().readTree(regBody).get("accessToken").asString();
+        String token = new ObjectMapper().readTree(regBody).get("accessToken").asString();
 
         mockMvc.perform(post("/api/users")
                         .header("Authorization", "Bearer " + token)
@@ -297,13 +325,13 @@ class OrderPulsePostgresIntegrationTest {
         }
     }
 
-    private Seed seedRestaurantAndCustomer(String prefix) {
+    private Seed seedRestaurantAndCustomer(String prefix, double lat, double lng) {
         String tag = prefix + "-" + UUID.randomUUID().toString().substring(0, 6);
         User owner = userService.createUserEntity("Owner", tag + "-o@test.com", null, "Pass12345!", Role.RESTAURANT, true);
         User customer = userService.createUserEntity("Cust", tag + "-c@test.com", null, "Pass12345!", Role.CUSTOMER, true);
         Restaurant rest = restaurantRepository.save(Restaurant.builder()
                 .owner(owner).name("TC Kitchen " + tag).addressLine1("1 Main").city("City")
-                .latitude(12.97).longitude(77.59).status(RestaurantStatus.OPEN).avgPrepTimeMinutes(15).build());
+                .latitude(lat).longitude(lng).status(RestaurantStatus.OPEN).avgPrepTimeMinutes(15).build());
         MenuItem item = menuItemRepository.save(MenuItem.builder()
                 .restaurant(rest).name("Item").price(new BigDecimal("199.00")).available(true).build());
         return new Seed(owner, customer, rest, item);
@@ -329,7 +357,10 @@ class OrderPulsePostgresIntegrationTest {
                 .idempotencyKey("k-" + UUID.randomUUID())
                 .status(OrderStatus.PLACED).paymentStatus(OrderPaymentStatus.PENDING)
                 .subtotal(new BigDecimal("199.00")).total(new BigDecimal("199.00"))
-                .deliveryAddress("Addr").deliveryLatitude(12.98).deliveryLongitude(77.60).build());
+                .deliveryAddress("Addr")
+                .deliveryLatitude(seed.restaurant().getLatitude() + 0.01)
+                .deliveryLongitude(seed.restaurant().getLongitude() + 0.01)
+                .build());
     }
 
     private Order seedReadyOrder(Seed seed) {
@@ -338,7 +369,10 @@ class OrderPulsePostgresIntegrationTest {
                 .idempotencyKey("k-" + UUID.randomUUID())
                 .status(OrderStatus.READY).paymentStatus(OrderPaymentStatus.SUCCEEDED)
                 .subtotal(new BigDecimal("199.00")).total(new BigDecimal("199.00"))
-                .deliveryAddress("Addr").deliveryLatitude(12.98).deliveryLongitude(77.60).build());
+                .deliveryAddress("Addr")
+                .deliveryLatitude(seed.restaurant().getLatitude() + 0.01)
+                .deliveryLongitude(seed.restaurant().getLongitude() + 0.01)
+                .build());
     }
 
     private record Seed(User owner, User customer, Restaurant restaurant, MenuItem item) {
