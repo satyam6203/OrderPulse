@@ -44,4 +44,9 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     long countByStatusAndRiderIdIsNull(OrderStatus status);
 
     long countByRiderIdAndStatusIn(UUID riderId, Collection<OrderStatus> statuses);
+
+    Optional<Order> findFirstByCustomerIdAndStatusNotInOrderByPlacedAtDesc(
+            UUID customerId,
+            Collection<OrderStatus> terminalStatuses
+    );
 }

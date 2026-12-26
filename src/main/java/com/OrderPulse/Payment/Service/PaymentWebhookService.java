@@ -96,6 +96,10 @@ public class PaymentWebhookService {
         UUID orderId = UUID.fromString(requiredText(data, "order_id"));
         BigDecimal amount = data.hasNonNull("amount") ? data.get("amount").decimalValue() : null;
 
+        if ("payment.succeeded".equals(eventType) && amount == null) {
+            throw new IllegalArgumentException("Webhook payload missing required field: data.amount");
+        }
+
         if (paymentEventRepository.existsByProviderEventId(eventId)) {
             log.info("Ignoring duplicate payment webhook event {}", eventId);
             return Map.of("status", "duplicate", "event_id", eventId, "order_id", orderId.toString());

@@ -31,10 +31,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -68,11 +70,41 @@ public class AiSupportService {
     private final AppProperties appProperties;
     private final ObjectProvider<ChatClient> chatClientProvider;
 
+    private static final Set<OrderStatus> TERMINAL_STATUSES = EnumSet.of(
+            OrderStatus.DELIVERED,
+            OrderStatus.CANCELLED
+    );
+
     @Transactional
     public SupportResponse ask(AuthenticatedUser actor, SupportRequest request) {
-        UUID orderId = request.orderId();
         String question = request.question().trim();
-        Optional<Order> maybeOrder = orderRepository.findById(orderId);
+        UUID orderId = request.orderId();
+        Optional<Order> maybeOrder;
+
+        if (orderId == null) {
+            maybeOrder = orderRepository.findFirstByCustomerIdAndStatusNotInOrderByPlacedAtDesc(
+                    actor.userId(), TERMINAL_STATUSES
+            );
+            if (maybeOrder.isEmpty()) {
+                return new SupportResponse(
+                        null,
+                        "You currently have no active order.",
+                        null,
+                        null,
+                        null,
+                        null,
+                        "NO_ACTIVE_ORDER",
+                        "LIVE_ORDER_DATA",
+                        true,
+                        List.of(new SupportResponse.ToolCallRecord(
+                                "getOrderDetails", Map.of("found", false, "reason", "NO_ACTIVE_ORDER")
+                        ))
+                );
+            }
+            orderId = maybeOrder.get().getId();
+        } else {
+            maybeOrder = orderRepository.findById(orderId);
+        }
 
         if (maybeOrder.isEmpty()) {
             String answer = "I could not find an order with id " + orderId + ".";

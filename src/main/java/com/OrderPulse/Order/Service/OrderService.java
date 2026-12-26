@@ -247,7 +247,10 @@ public class OrderService {
         if (order.getPaymentStatus() == OrderPaymentStatus.SUCCEEDED) {
             return order;
         }
-        if (amount != null && amount.setScale(2, RoundingMode.HALF_UP).compareTo(order.getTotal()) != 0) {
+        if (amount == null) {
+            throw new InvalidOrderRequestException("Payment amount is required for payment.succeeded");
+        }
+        if (amount.setScale(2, RoundingMode.HALF_UP).compareTo(order.getTotal()) != 0) {
             throw new InvalidOrderRequestException(
                     "Payment amount " + amount + " does not match order total " + order.getTotal()
             );
