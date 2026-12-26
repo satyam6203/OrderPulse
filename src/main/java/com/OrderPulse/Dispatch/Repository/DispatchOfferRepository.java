@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -33,6 +34,19 @@ public interface DispatchOfferRepository extends JpaRepository<DispatchOffer, UU
     boolean existsByOrderIdAndStatusAndExpiresAtAfter(UUID orderId, OfferStatus status, Instant now);
 
     long countByRiderIdAndStatusAndExpiresAtAfter(UUID riderId, OfferStatus status, Instant now);
+
+    @Query("""
+            SELECT d.riderId, COUNT(d)
+            FROM DispatchOffer d
+            WHERE d.riderId IN :riderIds
+              AND d.status = com.OrderPulse.Dispatch.Enums.OfferStatus.PENDING
+              AND d.expiresAt > :now
+            GROUP BY d.riderId
+            """)
+    List<Object[]> countPendingOffersByRiderIds(
+            @Param("riderIds") Collection<UUID> riderIds,
+            @Param("now") Instant now
+    );
 
     @Modifying(flushAutomatically = true)
     @Query("""

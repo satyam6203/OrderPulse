@@ -25,6 +25,8 @@ import com.OrderPulse.Rider.Exception.RiderNotFoundException;
 import com.OrderPulse.Rider.Models.Rider;
 import com.OrderPulse.Rider.Repository.RiderRepository;
 import com.OrderPulse.User.Enums.Role;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -37,8 +39,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -64,6 +68,13 @@ public class DispatchService {
     private final ApplicationEventPublisher eventPublisher;
     private final AppProperties appProperties;
 
+    @PersistenceContext
+    private EntityManager entityManager;
+
+    void setEntityManager(EntityManager entityManager) {
+        this.entityManager = entityManager;
+    }
+
     @Transactional
     public Optional<DispatchOffer> dispatchOrder(UUID orderId) {
         Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
@@ -76,27 +87,23 @@ public class DispatchService {
             return Optional.empty();
         }
 
-        // Exclude riders who already timed out in the current round;
-        // keep riders rejected only for capacity eligible.
-        Set<UUID> expiredExcluded = new HashSet<>();
+        // Count EXPIRED offers per rider for this order so rotation favors the fewest timeouts,
+        // then shortest effective distance (producing A, B, A, B across rounds).
+        // Riders rejected only for capacity stay at 0 expired offers and remain eligible.
+        Map<UUID, Integer> expiredCounts = new HashMap<>();
+        Set<UUID> pendingExcluded = new HashSet<>();
         for (DispatchOffer prev : offerRepository.findByOrderId(orderId)) {
-            if (prev.getStatus() == OfferStatus.EXPIRED || prev.getStatus() == OfferStatus.PENDING) {
-                expiredExcluded.add(prev.getRiderId());
+            if (prev.getStatus() == OfferStatus.EXPIRED) {
+                expiredCounts.merge(prev.getRiderId(), 1, Integer::sum);
+            } else if (prev.getStatus() == OfferStatus.PENDING) {
+                pendingExcluded.add(prev.getRiderId());
             }
         }
 
         SurgeStatusResponse surge = computeSurgeStatus();
         CandidateSelection chosen = findAndLockBestAvailableRider(
-                order, expiredExcluded, surge.effectiveInitialRadiusKm(), now
+                order, pendingExcluded, expiredCounts, surge.effectiveInitialRadiusKm(), now
         );
-
-        // If every eligible rider in range has already been tried (timed out), start a new round
-        if (chosen == null && !expiredExcluded.isEmpty()) {
-            log.debug("All eligible riders tried for order {}; starting new dispatch round", orderId);
-            chosen = findAndLockBestAvailableRider(
-                    order, Set.of(), surge.effectiveInitialRadiusKm(), now
-            );
-        }
 
         if (chosen == null) {
             log.debug("No available rider currently found for order {} (will retry on sweep)", orderId);
@@ -316,6 +323,7 @@ public class DispatchService {
     private CandidateSelection findAndLockBestAvailableRider(
             Order targetOrder,
             Set<UUID> excludedRiders,
+            Map<UUID, Integer> expiredCounts,
             double startRadiusKm,
             Instant now
     ) {
@@ -331,21 +339,45 @@ public class DispatchService {
                     pickupLat, pickupLng, radius, Integer.MAX_VALUE, excludedRiders
             );
 
-            List<CandidateSelection> eligible = new ArrayList<>();
-            for (NearbyRider candidate : candidates) {
-                Rider rider = riderRepository.findById(candidate.riderId()).orElse(null);
-                if (!hasEffectiveCapacity(rider, now)) {
-                    continue;
-                }
-                eligible.add(scoreCandidate(rider, candidate, targetOrder));
-            }
-            eligible.sort(Comparator.comparingDouble(CandidateSelection::effectiveDistanceKm));
+            if (!candidates.isEmpty()) {
+                List<UUID> candidateIds = candidates.stream().map(NearbyRider::riderId).toList();
 
-            // Lock candidate rider row (maintaining strict Order -> Rider lock order) and re-check capacity
-            for (CandidateSelection selection : eligible) {
-                Rider locked = riderRepository.findByIdForUpdate(selection.rider().riderId()).orElse(null);
-                if (hasEffectiveCapacity(locked, now)) {
-                    return scoreCandidate(locked, selection.rider(), targetOrder);
+                // Single batched query for rider rows + single grouped query for unexpired PENDING offer counts
+                Map<UUID, Rider> ridersById = new HashMap<>();
+                for (Rider r : riderRepository.findAllById(candidateIds)) {
+                    ridersById.put(r.getId(), r);
+                }
+                Map<UUID, Long> pendingCountsByRider = new HashMap<>();
+                for (Object[] row : offerRepository.countPendingOffersByRiderIds(candidateIds, now)) {
+                    pendingCountsByRider.put((UUID) row[0], ((Number) row[1]).longValue());
+                }
+
+                List<CandidateSelection> eligible = new ArrayList<>();
+                for (NearbyRider candidate : candidates) {
+                    Rider rider = ridersById.get(candidate.riderId());
+                    long pending = pendingCountsByRider.getOrDefault(candidate.riderId(), 0L);
+                    if (rider == null || !rider.hasCapacity() || (rider.getActiveOrderCount() + pending) >= rider.getCapacity()) {
+                        continue;
+                    }
+                    int expiredCount = expiredCounts.getOrDefault(candidate.riderId(), 0);
+                    eligible.add(scoreCandidate(rider, candidate, targetOrder, expiredCount));
+                }
+                eligible.sort(Comparator
+                        .comparingInt(CandidateSelection::expiredCount)
+                        .thenComparingDouble(CandidateSelection::effectiveDistanceKm));
+
+                // Detach pre-read entity so findByIdForUpdate executes a fresh SELECT ... FOR UPDATE,
+                // never returning a stale L1-cached Rider instance. Lock order stays Order -> Rider.
+                for (CandidateSelection selection : eligible) {
+                    UUID riderId = selection.rider().riderId();
+                    Rider cached = ridersById.get(riderId);
+                    if (entityManager != null && cached != null) {
+                        entityManager.detach(cached);
+                    }
+                    Rider locked = riderRepository.findByIdForUpdate(riderId).orElse(null);
+                    if (hasEffectiveCapacity(locked, now)) {
+                        return scoreCandidate(locked, selection.rider(), targetOrder, selection.expiredCount());
+                    }
                 }
             }
 
@@ -367,7 +399,12 @@ public class DispatchService {
         return (rider.getActiveOrderCount() + pendingOffers) < rider.getCapacity();
     }
 
-    private CandidateSelection scoreCandidate(Rider rider, NearbyRider candidate, Order targetOrder) {
+    private CandidateSelection scoreCandidate(
+            Rider rider,
+            NearbyRider candidate,
+            Order targetOrder,
+            int expiredCount
+    ) {
         UUID batchOrderId = null;
         double effectiveScore = candidate.distanceKm();
 
@@ -379,7 +416,7 @@ public class DispatchService {
             }
         }
 
-        return new CandidateSelection(candidate, batchOrderId != null, batchOrderId, effectiveScore);
+        return new CandidateSelection(candidate, batchOrderId != null, batchOrderId, expiredCount, effectiveScore);
     }
 
     private UUID findCompatibleBatchOrderId(UUID riderId, Order newOrder) {
@@ -406,6 +443,7 @@ public class DispatchService {
             NearbyRider rider,
             boolean batched,
             UUID batchedWithOrderId,
+            int expiredCount,
             double effectiveDistanceKm
     ) {
     }

@@ -69,24 +69,45 @@ def main():
     base = args.base_url.rstrip("/")
     center = {"lat": 12.9716, "lng": 77.5946}
 
-    print(f"Seeding {args.riders} riders, {args.restaurants} restaurants, {args.customers} customers...")
-    status, actors = http_json(
-        "POST",
-        f"{base}/api/eval/actors",
-        {
-            "riders": args.riders,
-            "restaurants": args.restaurants,
-            "customers": args.customers,
-            "near": center,
-            "rider_capacity": args.capacity,
-        },
-    )
-    if status != 200:
-        raise SystemExit(f"Failed to seed actors ({status}): {actors}")
+    def seed_actors_chunked(total_riders, total_restaurants, total_customers, chunk_size=20):
+        all_riders, all_restaurants, all_customers = [], [], []
+        rem_r, rem_rest, rem_c = total_riders, total_restaurants, total_customers
+        batch_idx = 0
+        while rem_r > 0 or rem_rest > 0 or rem_c > 0:
+            batch_idx += 1
+            take_r = min(chunk_size, rem_r)
+            take_rest = min(5, rem_rest)
+            take_c = min(chunk_size, rem_c)
+            st, part = http_json(
+                "POST",
+                f"{base}/api/eval/actors",
+                {
+                    "riders": take_r,
+                    "restaurants": take_rest,
+                    "customers": take_c,
+                    "near": center,
+                    "rider_capacity": args.capacity,
+                },
+                timeout=90,
+            )
+            if st != 200 or not part:
+                raise SystemExit(f"Failed to seed actor batch {batch_idx} ({st}): {part}")
+            all_riders.extend(part.get("riders", []))
+            all_restaurants.extend(part.get("restaurants", []))
+            all_customers.extend(part.get("customers", []))
+            rem_r -= take_r
+            rem_rest -= take_rest
+            rem_c -= take_c
+            print(
+                f"  seeded batch {batch_idx}: "
+                f"{len(all_riders)}/{total_riders} riders, "
+                f"{len(all_restaurants)}/{total_restaurants} restaurants, "
+                f"{len(all_customers)}/{total_customers} customers"
+            )
+        return all_riders, all_restaurants, all_customers
 
-    riders = actors["riders"]
-    restaurants = actors["restaurants"]
-    customers = actors["customers"]
+    print(f"Seeding {args.riders} riders, {args.restaurants} restaurants, {args.customers} customers...")
+    riders, restaurants, customers = seed_actors_chunked(args.riders, args.restaurants, args.customers)
 
     menu_by_rest = {}
     for rest in restaurants:

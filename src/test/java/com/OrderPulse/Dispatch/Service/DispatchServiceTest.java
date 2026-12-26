@@ -18,9 +18,11 @@ import com.OrderPulse.Rider.Enums.RiderStatus;
 import com.OrderPulse.Rider.Models.Rider;
 import com.OrderPulse.Rider.Repository.RiderRepository;
 import com.OrderPulse.User.Enums.Role;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
@@ -36,8 +38,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -50,6 +53,7 @@ class DispatchServiceTest {
     @Mock private LocationService locationService;
     @Mock private DispatchQueueWorker dispatchQueueWorker;
     @Mock private ApplicationEventPublisher eventPublisher;
+    @Mock private EntityManager entityManager;
 
     private AppProperties appProperties;
     private DispatchService dispatchService;
@@ -64,6 +68,7 @@ class DispatchServiceTest {
                 offerRepository, orderRepository, riderRepository,
                 locationService, dispatchQueueWorker, eventPublisher, appProperties
         );
+        dispatchService.setEntityManager(entityManager);
     }
 
     @Test
@@ -79,30 +84,33 @@ class DispatchServiceTest {
     }
 
     @Test
-    void findsRiderBeyondNearest25WhenNearest25AreFull() {
+    void findsRiderBeyondNearest25WhenNearest25AreFullUsingBatchedQueriesAndFreshLock() {
         UUID orderId = UUID.randomUUID();
         Restaurant rest = Restaurant.builder().latitude(12.97).longitude(77.59).build();
         Order order = Order.builder().id(orderId).status(OrderStatus.READY).restaurant(rest)
                 .deliveryLatitude(12.98).deliveryLongitude(77.60).build();
 
         List<NearbyRider> nearby = new ArrayList<>();
+        List<Rider> allRiders = new ArrayList<>();
         for (int i = 0; i < 25; i++) {
             UUID fullId = UUID.randomUUID();
             nearby.add(new NearbyRider(fullId, 12.97, 77.59, 0.1 + i * 0.01));
-            Rider fullRider = Rider.builder().id(fullId).capacity(1).activeOrderCount(1).status(RiderStatus.ONLINE).build();
-            lenient().when(riderRepository.findById(fullId)).thenReturn(Optional.of(fullRider));
+            allRiders.add(Rider.builder().id(fullId).capacity(1).activeOrderCount(1).status(RiderStatus.ONLINE).build());
         }
         UUID freeId = UUID.randomUUID();
         nearby.add(new NearbyRider(freeId, 12.975, 77.595, 1.5));
-        Rider freeRider = Rider.builder().id(freeId).capacity(2).activeOrderCount(0).status(RiderStatus.ONLINE).build();
+        Rider freeCached = Rider.builder().id(freeId).capacity(2).activeOrderCount(0).status(RiderStatus.ONLINE).build();
+        Rider freeFresh = Rider.builder().id(freeId).capacity(2).activeOrderCount(0).status(RiderStatus.ONLINE).build();
+        allRiders.add(freeCached);
 
         when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
         when(offerRepository.existsByOrderIdAndStatusAndExpiresAtAfter(eq(orderId), eq(OfferStatus.PENDING), any())).thenReturn(false);
         when(offerRepository.findByOrderId(orderId)).thenReturn(List.of());
         when(locationService.findNearestRiders(eq(12.97), eq(77.59), anyDouble(), eq(Integer.MAX_VALUE), any()))
                 .thenReturn(nearby);
-        when(riderRepository.findById(freeId)).thenReturn(Optional.of(freeRider));
-        when(riderRepository.findByIdForUpdate(freeId)).thenReturn(Optional.of(freeRider));
+        when(riderRepository.findAllById(any())).thenReturn(allRiders);
+        when(offerRepository.countPendingOffersByRiderIds(any(), any())).thenReturn(List.of());
+        when(riderRepository.findByIdForUpdate(freeId)).thenReturn(Optional.of(freeFresh));
         when(offerRepository.countByRiderIdAndStatusAndExpiresAtAfter(eq(freeId), eq(OfferStatus.PENDING), any())).thenReturn(0L);
         when(offerRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -110,7 +118,13 @@ class DispatchServiceTest {
 
         assertThat(offered).isPresent();
         assertThat(offered.get().getRiderId()).isEqualTo(freeId);
-        verify(riderRepository).findByIdForUpdate(freeId);
+        // Verify single batched reads, zero per-rider findById, and detach-before-lock freshness
+        verify(riderRepository, never()).findById(any());
+        verify(riderRepository, times(1)).findAllById(any());
+        verify(offerRepository, times(1)).countPendingOffersByRiderIds(any(), any());
+        InOrder inOrder = inOrder(entityManager, riderRepository);
+        inOrder.verify(entityManager).detach(freeCached);
+        inOrder.verify(riderRepository).findByIdForUpdate(freeId);
     }
 
     @Test
@@ -127,8 +141,9 @@ class DispatchServiceTest {
         when(offerRepository.findByOrderId(orderId)).thenReturn(List.of());
         when(locationService.findNearestRiders(eq(12.97), eq(77.59), anyDouble(), eq(Integer.MAX_VALUE), any()))
                 .thenReturn(List.of(new NearbyRider(riderId, 12.97, 77.59, 0.2)));
-        when(riderRepository.findById(riderId)).thenReturn(Optional.of(rider));
-        when(offerRepository.countByRiderIdAndStatusAndExpiresAtAfter(eq(riderId), eq(OfferStatus.PENDING), any())).thenReturn(1L);
+        when(riderRepository.findAllById(any())).thenReturn(List.of(rider));
+        when(offerRepository.countPendingOffersByRiderIds(any(), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{riderId, 1L}));
 
         assertThat(dispatchService.dispatchOrder(orderId)).isEmpty();
         verify(offerRepository, never()).save(any());
@@ -147,11 +162,10 @@ class DispatchServiceTest {
         when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
         when(offerRepository.existsByOrderIdAndStatusAndExpiresAtAfter(eq(orderId), eq(OfferStatus.PENDING), any())).thenReturn(false);
         when(offerRepository.findByOrderId(orderId)).thenReturn(List.of(expired));
-        when(locationService.findNearestRiders(eq(12.97), eq(77.59), anyDouble(), eq(Integer.MAX_VALUE), eq(java.util.Set.of(riderA))))
-                .thenReturn(List.of());
         when(locationService.findNearestRiders(eq(12.97), eq(77.59), anyDouble(), eq(Integer.MAX_VALUE), eq(java.util.Set.of())))
                 .thenReturn(List.of(new NearbyRider(riderA, 12.97, 77.59, 0.2)));
-        when(riderRepository.findById(riderA)).thenReturn(Optional.of(rA));
+        when(riderRepository.findAllById(any())).thenReturn(List.of(rA));
+        when(offerRepository.countPendingOffersByRiderIds(any(), any())).thenReturn(List.of());
         when(riderRepository.findByIdForUpdate(riderA)).thenReturn(Optional.of(rA));
         when(offerRepository.countByRiderIdAndStatusAndExpiresAtAfter(eq(riderA), eq(OfferStatus.PENDING), any())).thenReturn(0L);
         when(offerRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -159,6 +173,45 @@ class DispatchServiceTest {
         Optional<DispatchOffer> offer = dispatchService.dispatchOrder(orderId);
         assertThat(offer).isPresent();
         assertThat(offer.get().getRiderId()).isEqualTo(riderA);
+    }
+
+    @Test
+    void rotatesFairlyAcrossTwoNonRespondingRidersInABABOrder() {
+        UUID orderId = UUID.randomUUID();
+        UUID riderA = UUID.randomUUID();
+        UUID riderB = UUID.randomUUID();
+        Restaurant rest = Restaurant.builder().latitude(12.97).longitude(77.59).build();
+        Order order = Order.builder().id(orderId).status(OrderStatus.READY).restaurant(rest)
+                .deliveryLatitude(12.98).deliveryLongitude(77.60).build();
+        Rider rA = Rider.builder().id(riderA).capacity(2).activeOrderCount(0).status(RiderStatus.ONLINE).build();
+        Rider rB = Rider.builder().id(riderB).capacity(2).activeOrderCount(0).status(RiderStatus.ONLINE).build();
+
+        List<DispatchOffer> history = new ArrayList<>();
+        List<UUID> offeredOrder = new ArrayList<>();
+
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(offerRepository.existsByOrderIdAndStatusAndExpiresAtAfter(eq(orderId), eq(OfferStatus.PENDING), any())).thenReturn(false);
+        when(offerRepository.findByOrderId(orderId)).thenAnswer(inv -> new ArrayList<>(history));
+        when(locationService.findNearestRiders(eq(12.97), eq(77.59), anyDouble(), eq(Integer.MAX_VALUE), any()))
+                .thenReturn(List.of(
+                        new NearbyRider(riderA, 12.9701, 77.5901, 0.2),
+                        new NearbyRider(riderB, 12.9705, 77.5905, 0.5)
+                ));
+        when(riderRepository.findAllById(any())).thenReturn(List.of(rA, rB));
+        when(offerRepository.countPendingOffersByRiderIds(any(), any())).thenReturn(List.of());
+        when(riderRepository.findByIdForUpdate(riderA)).thenReturn(Optional.of(rA));
+        when(riderRepository.findByIdForUpdate(riderB)).thenReturn(Optional.of(rB));
+        when(offerRepository.countByRiderIdAndStatusAndExpiresAtAfter(any(), eq(OfferStatus.PENDING), any())).thenReturn(0L);
+        when(offerRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        for (int round = 0; round < 4; round++) {
+            DispatchOffer offer = dispatchService.dispatchOrder(orderId).orElseThrow();
+            offeredOrder.add(offer.getRiderId());
+            offer.setStatus(OfferStatus.EXPIRED);
+            history.add(offer);
+        }
+
+        assertThat(offeredOrder).containsExactly(riderA, riderB, riderA, riderB);
     }
 
     @Test

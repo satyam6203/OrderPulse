@@ -100,9 +100,9 @@ class Phase3LocationAndRateLimitTest {
             assertThat(resp.getStatus()).isEqualTo(200);
         }
 
-        // Spoofed X-Forwarded-For must be ignored when trustProxy=false
+        // Spoofed X-Forwarded-For must be ignored when trustProxy=false (unauthenticated request stays limited)
         for (int i = 0; i < 3; i++) {
-            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/orders");
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/auth/login");
             req.setRemoteAddr("10.0.0.2");
             req.addHeader("X-Forwarded-For", "1.2.3." + i);
             MockHttpServletResponse resp = new MockHttpServletResponse();
@@ -112,6 +112,59 @@ class Phase3LocationAndRateLimitTest {
             } else {
                 assertThat(resp.getStatus()).isEqualTo(429);
             }
+        }
+    }
+
+    @Test
+    void allows1000AuthenticatedOrderRequestsPlusWebhookAndEvalWhileLimitingAuthAndAi() throws Exception {
+        AppProperties props = new AppProperties();
+        props.getRateLimit().setEnabled(true);
+        props.getRateLimit().setRequestsPerMinute(5);
+        props.getRateLimit().setAiRequestsPerMinute(2);
+        props.getRateLimit().setTrustProxy(false);
+
+        RateLimitFilter filter = new RateLimitFilter(new ObjectMapper(), props);
+
+        for (int i = 0; i < 1000; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/orders");
+            req.addHeader("Authorization", "Bearer order-token");
+            req.setRemoteAddr("10.0.1.1");
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            filter.doFilter(req, resp, new MockFilterChain());
+            assertThat(resp.getStatus()).isEqualTo(200);
+        }
+
+        // Order subpaths, webhook, and eval actors are exempt
+        for (String exemptPath : new String[]{"/api/orders/123", "/api/payments/webhook", "/api/eval/actors"}) {
+            for (int i = 0; i < 10; i++) {
+                MockHttpServletRequest req = new MockHttpServletRequest("POST", exemptPath);
+                if (exemptPath.startsWith("/api/orders/")) {
+                    req.addHeader("Authorization", "Bearer order-token");
+                }
+                req.setRemoteAddr("10.0.1.1");
+                MockHttpServletResponse resp = new MockHttpServletResponse();
+                filter.doFilter(req, resp, new MockFilterChain());
+                assertThat(resp.getStatus()).isEqualTo(200);
+            }
+        }
+
+        // Register remains limited (5/min)
+        for (int i = 0; i < 6; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/auth/register");
+            req.setRemoteAddr("10.0.1.2");
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            filter.doFilter(req, resp, new MockFilterChain());
+            assertThat(resp.getStatus()).isEqualTo(i < 5 ? 200 : 429);
+        }
+
+        // AI support remains limited (2/min)
+        for (int i = 0; i < 3; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/support/ask");
+            req.addHeader("Authorization", "Bearer cust-token");
+            req.setRemoteAddr("10.0.1.3");
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            filter.doFilter(req, resp, new MockFilterChain());
+            assertThat(resp.getStatus()).isEqualTo(i < 2 ? 200 : 429);
         }
     }
 }

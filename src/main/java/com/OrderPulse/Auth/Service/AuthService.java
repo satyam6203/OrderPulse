@@ -234,6 +234,10 @@ public class AuthService {
         return accessToken.token();
     }
 
+    public String issueEvalAccessTokenFast(User user) {
+        return jwtService.issueAccessToken(user).token();
+    }
+
     private AuthResponse issueTokenPair(User user, String ipAddress, String userAgent) {
         JwtService.IssuedAccessToken accessToken = jwtService.issueAccessToken(user);
         String rawRefreshToken = TokenHasher.generateOpaqueToken();

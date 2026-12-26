@@ -58,12 +58,21 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return true;
         }
         String path = request.getRequestURI();
-        if (path.equals("/health") || path.startsWith("/docs") || path.startsWith("/v3/api-docs")) {
+        if (path.equals("/health")
+                || path.startsWith("/docs")
+                || path.startsWith("/v3/api-docs")
+                || path.equals("/api/payments/webhook")
+                || path.equals("/api/eval/actors")) {
             return true;
         }
         String auth = request.getHeader(HttpHeaders.AUTHORIZATION);
         boolean hasBearer = auth != null && auth.startsWith("Bearer ");
-        return hasBearer && RIDER_FLEET_PATH.matcher(path).matches();
+        if (!hasBearer) {
+            return false;
+        }
+        return RIDER_FLEET_PATH.matcher(path).matches()
+                || path.equals("/api/orders")
+                || path.startsWith("/api/orders/");
     }
 
     @Override
