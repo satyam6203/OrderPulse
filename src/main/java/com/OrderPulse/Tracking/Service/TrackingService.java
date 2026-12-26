@@ -12,6 +12,8 @@ import com.OrderPulse.Order.Models.Order;
 import com.OrderPulse.Order.Repository.OrderRepository;
 import com.OrderPulse.Tracking.DTO.TrackingEventPayload;
 import com.OrderPulse.User.Enums.Role;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -30,6 +32,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Service
 @Slf4j
@@ -37,6 +41,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class TrackingService {
 
     private static final long SSE_TIMEOUT_MS = 30L * 60L * 1000L; // 30 minutes
+    private static final int SSE_LANES = 8;
     private static final Set<OrderStatus> TRACKABLE_RIDER_STATUSES = EnumSet.of(
             OrderStatus.READY,
             OrderStatus.PICKED_UP
@@ -47,6 +52,28 @@ public class TrackingService {
     private final EtaCalculator etaCalculator;
 
     private final ConcurrentHashMap<UUID, CopyOnWriteArrayList<SseEmitter>> subscribers = new ConcurrentHashMap<>();
+    private final ExecutorService[] lanes = new ExecutorService[SSE_LANES];
+
+    @PostConstruct
+    void initLanes() {
+        for (int i = 0; i < SSE_LANES; i++) {
+            final int laneId = i;
+            lanes[i] = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "sse-lane-" + laneId);
+                t.setDaemon(true);
+                return t;
+            });
+        }
+    }
+
+    @PreDestroy
+    void shutdownLanes() {
+        for (ExecutorService lane : lanes) {
+            if (lane != null) {
+                lane.shutdownNow();
+            }
+        }
+    }
 
     @Transactional(readOnly = true)
     public SseEmitter subscribe(AuthenticatedUser actor, UUID orderId) {
@@ -64,7 +91,7 @@ public class TrackingService {
         emitter.onError(ex -> cleanup.run());
 
         TrackingEventPayload snapshot = buildPayload("snapshot", order, Instant.now());
-        sendToEmitter(orderId, emitter, snapshot);
+        dispatchAsync(orderId, () -> sendToEmitter(orderId, emitter, snapshot));
 
         return emitter;
     }
@@ -135,12 +162,23 @@ public class TrackingService {
     }
 
     private void broadcast(UUID orderId, TrackingEventPayload payload) {
-        List<SseEmitter> list = subscribers.get(orderId);
-        if (list == null) {
-            return;
-        }
-        for (SseEmitter emitter : list) {
-            sendToEmitter(orderId, emitter, payload);
+        dispatchAsync(orderId, () -> {
+            List<SseEmitter> list = subscribers.get(orderId);
+            if (list == null) {
+                return;
+            }
+            for (SseEmitter emitter : list) {
+                sendToEmitter(orderId, emitter, payload);
+            }
+        });
+    }
+
+    private void dispatchAsync(UUID orderId, Runnable task) {
+        ExecutorService lane = lanes[Math.floorMod(orderId.hashCode(), SSE_LANES)];
+        if (lane != null && !lane.isShutdown()) {
+            lane.submit(task);
+        } else {
+            task.run();
         }
     }
 

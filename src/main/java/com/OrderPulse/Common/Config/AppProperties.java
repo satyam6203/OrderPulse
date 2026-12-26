@@ -247,6 +247,7 @@ public class AppProperties {
         private boolean enabled = true;
         private int requestsPerMinute = 600;
         private int aiRequestsPerMinute = 60;
+        private boolean trustProxy = false;
 
         public boolean isEnabled() {
             return enabled;
@@ -271,10 +272,19 @@ public class AppProperties {
         public void setAiRequestsPerMinute(int aiRequestsPerMinute) {
             this.aiRequestsPerMinute = aiRequestsPerMinute;
         }
+
+        public boolean isTrustProxy() {
+            return trustProxy;
+        }
+
+        public void setTrustProxy(boolean trustProxy) {
+            this.trustProxy = trustProxy;
+        }
     }
 
     public static class Location {
         private long offlineAfterSeconds = 60;
+        private String redisUrl = "";
 
         public long getOfflineAfterSeconds() {
             return offlineAfterSeconds;
@@ -282,6 +292,14 @@ public class AppProperties {
 
         public void setOfflineAfterSeconds(long offlineAfterSeconds) {
             this.offlineAfterSeconds = offlineAfterSeconds;
+        }
+
+        public String getRedisUrl() {
+            return redisUrl;
+        }
+
+        public void setRedisUrl(String redisUrl) {
+            this.redisUrl = redisUrl;
         }
     }
 

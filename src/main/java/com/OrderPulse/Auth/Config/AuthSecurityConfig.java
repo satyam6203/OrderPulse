@@ -2,6 +2,7 @@ package com.OrderPulse.Auth.Config;
 
 import com.OrderPulse.Auth.Security.JwtAuthenticationFilter;
 import com.OrderPulse.User.Exception.ApiErrorResponse;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -64,7 +65,9 @@ public class AuthSecurityConfig {
                                         "You do not have permission to access this resource"))
                 )
                 .authorizeHttpRequests(authorize -> authorize
+                        .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
                         .requestMatchers(
+                                "/error",
                                 "/health",
                                 "/satyam",
                                 "/api/auth/register",

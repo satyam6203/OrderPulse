@@ -7,6 +7,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -18,20 +19,26 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 /**
- * Bonus fixed-window per-client rate limiter (configurable via RATE_LIMIT_ENABLED).
+ * Fixed-window per-client rate limiter (configurable via RATE_LIMIT_ENABLED).
+ * Exempts authenticated rider location/offer endpoints so fleets behind one IP
+ * are never throttled, and only trusts X-Forwarded-For when trustProxy=true.
  */
 @Component
 @Order(1)
 public class RateLimitFilter extends OncePerRequestFilter {
 
     private static final long WINDOW_MS = 60_000L;
+    private static final Pattern RIDER_FLEET_PATH =
+            Pattern.compile("^/api/riders/[^/]+/(location|offers(/.*)?)$");
 
     private final ObjectMapper objectMapper;
     private final boolean enabled;
     private final int maxRequestsPerMinute;
     private final int aiMaxRequestsPerMinute;
+    private final boolean trustProxy;
     private final ConcurrentHashMap<String, WindowCounter> counters = new ConcurrentHashMap<>();
 
     public RateLimitFilter(
@@ -42,12 +49,21 @@ public class RateLimitFilter extends OncePerRequestFilter {
         this.enabled = appProperties.getRateLimit().isEnabled();
         this.maxRequestsPerMinute = appProperties.getRateLimit().getRequestsPerMinute();
         this.aiMaxRequestsPerMinute = appProperties.getRateLimit().getAiRequestsPerMinute();
+        this.trustProxy = appProperties.getRateLimit().isTrustProxy();
     }
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
+        if (!enabled) {
+            return true;
+        }
         String path = request.getRequestURI();
-        return !enabled || path.equals("/health") || path.startsWith("/docs") || path.startsWith("/v3/api-docs");
+        if (path.equals("/health") || path.startsWith("/docs") || path.startsWith("/v3/api-docs")) {
+            return true;
+        }
+        String auth = request.getHeader(HttpHeaders.AUTHORIZATION);
+        boolean hasBearer = auth != null && auth.startsWith("Bearer ");
+        return hasBearer && RIDER_FLEET_PATH.matcher(path).matches();
     }
 
     @Override
@@ -94,10 +110,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
 
     private String resolveClientKey(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            int comma = forwarded.indexOf(',');
-            return (comma >= 0 ? forwarded.substring(0, comma) : forwarded).trim();
+        if (trustProxy) {
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                int comma = forwarded.indexOf(',');
+                return (comma >= 0 ? forwarded.substring(0, comma) : forwarded).trim();
+            }
         }
         return request.getRemoteAddr();
     }

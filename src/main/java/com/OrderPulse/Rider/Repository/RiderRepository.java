@@ -30,4 +30,26 @@ public interface RiderRepository extends JpaRepository<Rider, UUID> {
               AND (r.lastLocationAt IS NULL OR r.lastLocationAt < :cutoff)
             """)
     int markStaleRidersOffline(@Param("cutoff") Instant cutoff, @Param("now") Instant now);
+
+    /**
+     * Targeted location update that intentionally leaves the optimistic-lock @Version
+     * column untouched so high-frequency pings never collide with dispatch accepts.
+     */
+    @Modifying
+    @Query("""
+            UPDATE Rider r
+            SET r.latitude = :latitude,
+                r.longitude = :longitude,
+                r.lastLocationAt = :lastLocationAt,
+                r.status = :status,
+                r.updatedAt = :lastLocationAt
+            WHERE r.id = :id
+            """)
+    int updateLocationWithoutVersion(
+            @Param("id") UUID id,
+            @Param("latitude") double latitude,
+            @Param("longitude") double longitude,
+            @Param("lastLocationAt") Instant lastLocationAt,
+            @Param("status") RiderStatus status
+    );
 }
