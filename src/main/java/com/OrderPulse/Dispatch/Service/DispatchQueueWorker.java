@@ -8,9 +8,13 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -18,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Async dispatch queue worker so rider matching never runs inside an HTTP request.
+ * Deduplicates queued order IDs and enqueues after transaction commit.
  */
 @Component
 @Slf4j
@@ -27,6 +32,7 @@ public class DispatchQueueWorker {
 
     private final DispatchService dispatchService;
     private final BlockingQueue<UUID> queue = new LinkedBlockingQueue<>();
+    private final Set<UUID> inQueue = ConcurrentHashMap.newKeySet();
     private ExecutorService executor;
     private volatile boolean running = true;
 
@@ -60,10 +66,35 @@ public class DispatchQueueWorker {
         enqueue(event.orderId());
     }
 
-    public void enqueue(UUID orderId) {
-        if (orderId != null) {
-            queue.offer(orderId);
+    /**
+     * Enqueues the order only after the current transaction commits (or immediately if none is active).
+     */
+    public void enqueueAfterCommit(UUID orderId) {
+        if (orderId == null) {
+            return;
         }
+        if (TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    enqueue(orderId);
+                }
+            });
+        } else {
+            enqueue(orderId);
+        }
+    }
+
+    public boolean enqueue(UUID orderId) {
+        if (orderId == null) {
+            return false;
+        }
+        if (inQueue.add(orderId)) {
+            queue.offer(orderId);
+            return true;
+        }
+        return false;
     }
 
     public int getQueueSize() {
@@ -75,6 +106,7 @@ public class DispatchQueueWorker {
             try {
                 UUID orderId = queue.poll(500, TimeUnit.MILLISECONDS);
                 if (orderId != null) {
+                    inQueue.remove(orderId);
                     dispatchService.dispatchOrder(orderId);
                 }
             } catch (InterruptedException ex) {

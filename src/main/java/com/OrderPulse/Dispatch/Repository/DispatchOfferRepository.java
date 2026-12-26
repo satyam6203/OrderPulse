@@ -32,6 +32,8 @@ public interface DispatchOfferRepository extends JpaRepository<DispatchOffer, UU
 
     boolean existsByOrderIdAndStatusAndExpiresAtAfter(UUID orderId, OfferStatus status, Instant now);
 
+    long countByRiderIdAndStatusAndExpiresAtAfter(UUID riderId, OfferStatus status, Instant now);
+
     @Modifying(flushAutomatically = true)
     @Query("""
             UPDATE DispatchOffer d
