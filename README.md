@@ -326,6 +326,20 @@ OrderPulse/
 │           │       └── V1__create_ai_tables.sql # PostgreSQL DDL for AI tables
 │           ├── static/                          # Empty directory
 │           └── templates/                       # Empty directory
+│   └── test/
+│       └── java/
+│           └── com/
+│               └── OrderPulse/
+│                   ├── OrderPulsePostgresIntegrationTest.java # Testcontainers PostgreSQL 16 ITs (7 scenarios)
+│                   ├── Auth/Config/
+│                   │   └── AdminBootstrapRunnerTest.java
+│                   ├── Common/
+│                   │   ├── Phase3LocationAndRateLimitTest.java
+│                   │   └── Phase4ContractTest.java
+│                   ├── Dispatch/Service/
+│                   │   └── DispatchServiceTest.java
+│                   └── User/Controller/
+│                       └── UserControllerSecurityTest.java
 ├── .env.example                                 # Sample environment configuration template
 ├── .gitattributes
 ├── .gitignore
@@ -731,9 +745,16 @@ Schema DDL for the two AI tables is also versioned in [`src/main/resources/db/mi
    - Swagger UI: `http://localhost:8080/docs`
    - OpenAPI JSON: `http://localhost:8080/v3/api-docs`
 
-7. **Optional load simulator**
+7. **Run the load simulator** (paces 300 orders over 2 minutes, completes `PICKED_UP → DELIVERED`, seeds actors in chunks, counts HTTP `429`/`5xx`, and exits non-zero on any double assignment or capacity violation)
+
+   Against the **live Azure deployment**:
    ```bash
-   python scripts/simulate.py --base-url http://localhost:8080 --orders 200 --riders 100
+   py scripts/simulate.py --base-url https://orderpulse-btf2e2h2ahe4evdd.eastasia-01.azurewebsites.net --orders 300 --riders 100
+   ```
+
+   Against a **local instance**:
+   ```bash
+   python scripts/simulate.py --base-url http://localhost:8080 --orders 300 --riders 100
    ```
 
 ---
@@ -789,12 +810,31 @@ These live checks validate core API behavior and critical flows on the current d
 
 ## Engineering Highlights
 
-- **Preventing double rider assignment:** `DispatchService.dispatchOrder` and `acceptOffer` both acquire `PESSIMISTIC_WRITE` row locks in a strict deterministic order (`Order` → `Rider` → `DispatchOffer`). Unexpired `PENDING` offers count against rider capacity so parallel workers cannot over-offer, and the spatial query does not truncate before filtering by capacity so full nearby riders never hide farther free ones. A repeat accept by the same rider for an already `ACCEPTED` offer returns `200 OK` idempotently without double-counting capacity.
-- **Handling late accepts (30s timeout):** Offer timeout is strictly fixed at `DISPATCH_OFFER_TIMEOUT_SECONDS` (30s); surge only adjusts search radius, never the timeout. Accepting after expiry marks the offer `EXPIRED` (committed via `noRollbackFor = OfferConflictException.class`), enqueues the order after commit (`enqueueAfterCommit` with queue deduplication), and returns `409 OFFER_EXPIRED`. Riders rejected only for capacity remain eligible, and once all eligible riders time out in a round, a new round begins.
+- **Preventing double rider assignment:** `DispatchService.dispatchOrder` and `acceptOffer` both acquire `PESSIMISTIC_WRITE` row locks in a strict deterministic order (`Order` → `Rider` → `DispatchOffer`). Candidate lookup uses one batched `findAllById` and one grouped `countPendingOffersByRiderIds` query, filters out full riders before any limit (no premature 25-rider cap), detaches the pre-read `Rider` before locking so `SELECT ... FOR UPDATE` always reads fresh committed state, and re-checks capacity under the lock. A repeat accept by the same rider for an already `ACCEPTED` offer returns `200 OK` idempotently without double-counting capacity.
+- **Handling late accepts & fair rotation (30s timeout):** Offer timeout is strictly fixed at `DISPATCH_OFFER_TIMEOUT_SECONDS` (30s); surge only adjusts search radius, never the timeout. Accepting after expiry marks the offer `EXPIRED` (committed via `noRollbackFor = OfferConflictException.class`), enqueues the order after commit (`enqueueAfterCommit` with queue deduplication), and returns `409 OFFER_EXPIRED`. Eligible riders are ranked by **fewest `EXPIRED` offers for the order**, then shortest effective distance (rotating `A, B, A, B` across non-responding riders), while riders rejected only for capacity stay eligible at `0` expired offers.
 - **Preventing rider over-capacity:** Under the locked `Rider` row, `acceptOffer` verifies `rider.activeOrderCount < rider.capacity` before assigning and incrementing `activeOrderCount`. Completing or cancelling an order decrements the count under a pessimistic lock.
 - **Non-blocking asynchronous dispatch:** Order readiness triggers `OrderReadyEvent` (`AFTER_COMMIT`), pushing unique order IDs into a `LinkedBlockingQueue` drained by 4 daemon worker threads. Combined with scheduled expiry (`2s`) and retry (`3s`) sweeps, HTTP threads never block on matching.
-- **How location writes scale:** Rider pings go through the `LocationStore` interface — using `RedisGeoLocationStore` (Redis GEO + 60s last-seen TTL) when `REDIS_URL` is configured, or `InMemoryLocationStore` (O(1) `ConcurrentHashMap` + `0.01°` / ~`1.1 km` spatial grid) otherwise. Pings do not write to Postgres on every 5-second update; dirty coordinates flush periodically via a targeted JPQL query (`updateLocationWithoutVersion`) that leaves `@Version` untouched so pings never collide with dispatch accepts. Authenticated rider location/offer endpoints are exempted from IP rate limiting so 100+ riders behind one NAT/proxy IP are never throttled.
+- **Fast evaluation seeding:** `POST /api/eval/actors` hashes the batch password once per request, skips redundant per-row email-existence checks, batch-saves users/riders/restaurants/menu items with `saveAll(...)`, and issues JWTs directly in memory via `AuthService.issueEvalAccessTokenFast`.
+- **How location writes scale:** Rider pings go through the `LocationStore` interface — using `RedisGeoLocationStore` (Redis GEO + 60s last-seen TTL) when `REDIS_URL` is configured, or `InMemoryLocationStore` (O(1) `ConcurrentHashMap` + `0.01°` / ~`1.1 km` spatial grid) otherwise. Pings do not write to Postgres on every 5-second update; dirty coordinates flush periodically via a targeted JPQL query (`updateLocationWithoutVersion`) that leaves `@Version` untouched so pings never collide with dispatch accepts. `RateLimitFilter` exempts authenticated rider `/location` and `/offers` requests, authenticated `/api/orders/**`, `/api/payments/webhook`, and `/api/eval/actors`, while keeping limits on login, register, and AI endpoints (and only trusting `X-Forwarded-For` when `TRUST_PROXY_HEADERS=true`).
 - **Async ordered SSE tracking:** `TrackingService` dispatches SSE events off the request thread across 8 single-threaded lanes hashed by `orderId`, guaranteeing FIFO delivery per order while permitting `DispatcherType.ASYNC` / `ERROR` so SSE dispatches and error paths never produce false `401`s.
-- **Payment webhook integrity:** Raw request bytes are verified against `X-Signature` using constant-time HMAC-SHA256 comparison, timestamp replay bounds, and unique `provider_event_id` constraints before unlocking order acceptance.
-- **Authorized, grounded AI support:** Spring AI `@Tool` methods validate JWT identity and order ownership inside `ToolContext` before reading backend services. Customer messages never trigger arbitrary SQL, and unknown orders return explicit non-hallucinated responses.
+- **Payment webhook integrity:** Raw request bytes are verified against `X-Signature` using constant-time HMAC-SHA256 comparison, timestamp replay bounds, required/matching `data.amount` on `payment.succeeded`, and unique `provider_event_id` constraints before unlocking order acceptance.
+- **Authorized, grounded AI support:** Spring AI `@Tool` methods validate JWT identity and order ownership inside `ToolContext` before reading backend services. `orderId` is optional on `POST /api/support/ask` (defaults to caller's latest active order). Customer messages never trigger arbitrary SQL, and unknown orders return explicit non-hallucinated responses.
 - **Graceful AI fallback:** When `AI_ENABLED=false` or the Gemini provider times out/fails, support and delay-analysis endpoints stay operational by falling back cleanly to verified live backend facts (`LIVE_ORDER_DATA` / `VERIFIED_RULES`).
+
+---
+
+## Evaluation Contract & Feature Checklist
+
+| Requirement | Implementation |
+| --- | --- |
+| **M1** Auth, roles, validation & uniform errors | `AuthController`, `UserController` (admin/owner RBAC), `AdminBootstrapRunner`, `GlobalExceptionHandler` (`ApiErrorResponse`) |
+| **M2** Order state machine & idempotency | `OrderService`, unique `(customer_id, idempotency_key)` constraint, `POST /api/orders`, `POST /api/orders/:id/status` |
+| **M3** High-frequency rider locations & 60s offline sweep | `LocationStore` (`RedisGeoLocationStore` / `InMemoryLocationStore`), `updateLocationWithoutVersion`, `POST /api/riders/:id/location` |
+| **M4** Async race-safe dispatch & 30s timeout | `DispatchQueueWorker`, `DispatchService` (`Order → Rider → Offer` locking, fair rotation, batched queries), `GET /api/riders/:id/offers`, `POST /api/riders/:id/offers/:offerId/accept` |
+| **M5** Live tracking & dynamic ETA | `TrackingController`, `TrackingService` (8 ordered async SSE lanes), `EtaCalculator`, `GET /api/orders/:id/track` |
+| **M6** Signed idempotent payment webhook | `PaymentWebhookController`, `PaymentWebhookService` (constant-time HMAC-SHA256, replay window, amount check, `provider_event_id` dedup) |
+| **M7** Grounded AI support & delay classification | `AiSupportService` (6 authorized `@Tool` calls, optional `orderId`), `DelayAnalysisService` (`aiExecutor`), `AiAdminController` |
+| **G1** Integration tests for dispatch races | `OrderPulsePostgresIntegrationTest` (Testcontainers PostgreSQL 16, runs automatically in GitHub Actions CI) |
+| **G2** Load simulator (300 orders, 100 riders) | `scripts/simulate.py` (chunked seeding, `PICKED_UP → DELIVERED`, `429`/`5xx` counters, double-assignment/capacity assertions) |
+| **Bonus** Batching, surge-aware dispatch, rate limiting | Route batching in `DispatchService`, `GET /api/dispatch/surge`, `RateLimitFilter` (fleet-safe exemptions) |
+| **OpenAPI Docs** | Full OpenAPI 3.0.3 schemas & examples at `/v3/api-docs` and interactive Swagger UI at `/docs` |
