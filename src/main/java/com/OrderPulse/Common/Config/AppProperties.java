@@ -14,6 +14,7 @@ public class AppProperties {
     private RateLimit rateLimit = new RateLimit();
     private Location location = new Location();
     private Eval eval = new Eval();
+    private Admin admin = new Admin();
 
     public Jwt getJwt() {
         return jwt;
@@ -69,6 +70,14 @@ public class AppProperties {
 
     public void setEval(Eval eval) {
         this.eval = eval;
+    }
+
+    public Admin getAdmin() {
+        return admin;
+    }
+
+    public void setAdmin(Admin admin) {
+        this.admin = admin;
     }
 
     public static class Jwt {
@@ -285,6 +294,36 @@ public class AppProperties {
 
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
+        }
+    }
+
+    public static class Admin {
+        private String email = "";
+        private String password = "";
+        private String fullName = "System Admin";
+
+        public String getEmail() {
+            return email;
+        }
+
+        public void setEmail(String email) {
+            this.email = email;
+        }
+
+        public String getPassword() {
+            return password;
+        }
+
+        public void setPassword(String password) {
+            this.password = password;
+        }
+
+        public String getFullName() {
+            return fullName;
+        }
+
+        public void setFullName(String fullName) {
+            this.fullName = fullName;
         }
     }
 }
