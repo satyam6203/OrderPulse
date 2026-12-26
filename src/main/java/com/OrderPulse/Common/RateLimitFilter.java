@@ -1,11 +1,11 @@
 package com.OrderPulse.Common;
 
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.User.Exception.ApiErrorResponse;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -36,14 +36,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     public RateLimitFilter(
             ObjectMapper objectMapper,
-            @Value("${app.rate-limit.enabled:true}") boolean enabled,
-            @Value("${app.rate-limit.requests-per-minute:600}") int maxRequestsPerMinute,
-            @Value("${app.rate-limit.ai-requests-per-minute:60}") int aiMaxRequestsPerMinute
+            AppProperties appProperties
     ) {
         this.objectMapper = objectMapper;
-        this.enabled = enabled;
-        this.maxRequestsPerMinute = maxRequestsPerMinute;
-        this.aiMaxRequestsPerMinute = aiMaxRequestsPerMinute;
+        this.enabled = appProperties.getRateLimit().isEnabled();
+        this.maxRequestsPerMinute = appProperties.getRateLimit().getRequestsPerMinute();
+        this.aiMaxRequestsPerMinute = appProperties.getRateLimit().getAiRequestsPerMinute();
     }
 
     @Override

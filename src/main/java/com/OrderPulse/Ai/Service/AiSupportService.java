@@ -1,6 +1,6 @@
 package com.OrderPulse.Ai.Service;
 
-import com.OrderPulse.Ai.Config.AiProperties;
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.Ai.DTO.SupportHistoryItem;
 import com.OrderPulse.Ai.DTO.SupportRequest;
 import com.OrderPulse.Ai.DTO.SupportResponse;
@@ -65,7 +65,7 @@ public class AiSupportService {
     private final TrackingTools trackingTools;
     private final DispatchTools dispatchTools;
     private final PaymentTools paymentTools;
-    private final AiProperties aiProperties;
+    private final AppProperties appProperties;
     private final ObjectProvider<ChatClient> chatClientProvider;
 
     @Transactional
@@ -117,7 +117,7 @@ public class AiSupportService {
         String source = "LIVE_ORDER_DATA";
         String answer = null;
 
-        if (aiProperties.isLiveEnabled()) {
+        if (appProperties.getAi().isLiveEnabled()) {
             ChatClient chatClient = chatClientProvider.getIfAvailable();
             if (chatClient != null) {
                 answer = invokeSpringAiWithTools(chatClient, orderId, question, toolContext);
@@ -165,7 +165,7 @@ public class AiSupportService {
     ) {
         String safeUserMessage = "Authorized orderId: " + orderId
                 + "\n<customer_question>\n" + question + "\n</customer_question>";
-        int attempts = Math.max(0, aiProperties.getMaxRetries()) + 1;
+        int attempts = Math.max(0, appProperties.getAi().getMaxRetries()) + 1;
 
         for (int attempt = 1; attempt <= attempts; attempt++) {
             try {
@@ -177,7 +177,7 @@ public class AiSupportService {
                                         .toolContext(toolContext.getContext())
                                         .call()
                                         .content())
-                        .get(aiProperties.getTimeoutSeconds(), TimeUnit.SECONDS);
+                        .get(appProperties.getAi().getTimeoutSeconds(), TimeUnit.SECONDS);
 
                 if (content != null && !content.isBlank()) {
                     return content.trim();

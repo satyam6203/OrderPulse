@@ -1,6 +1,6 @@
 package com.OrderPulse.Auth.Service;
 
-import com.OrderPulse.Auth.Config.JwtProperties;
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.Auth.Exception.InvalidTokenException;
 import com.OrderPulse.User.Enums.Role;
 import com.OrderPulse.User.Models.User;
@@ -28,22 +28,22 @@ public class JwtService {
     private static final Base64.Decoder URL_DECODER = Base64.getUrlDecoder();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
-    private final JwtProperties jwtProperties;
+    private final AppProperties appProperties;
     private final ObjectMapper objectMapper;
     private final SecretKeySpec secretKey;
 
-    public JwtService(JwtProperties jwtProperties, ObjectMapper objectMapper) {
-        this.jwtProperties = jwtProperties;
+    public JwtService(AppProperties appProperties, ObjectMapper objectMapper) {
+        this.appProperties = appProperties;
         this.objectMapper = objectMapper;
         this.secretKey = new SecretKeySpec(
-                jwtProperties.getSecret().getBytes(StandardCharsets.UTF_8),
+                appProperties.getJwt().getSecret().getBytes(StandardCharsets.UTF_8),
                 HMAC_ALGORITHM
         );
     }
 
     public IssuedAccessToken issueAccessToken(User user) {
         Instant now = Instant.now();
-        long ttlSeconds = jwtProperties.getAccessTokenExpirationSeconds();
+        long ttlSeconds = appProperties.getJwt().getAccessTokenExpirationSeconds();
         Instant expiresAt = now.plusSeconds(ttlSeconds);
         String jti = UUID.randomUUID().toString();
 
@@ -53,7 +53,7 @@ public class JwtService {
         );
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("iss", jwtProperties.getIssuer());
+        payload.put("iss", appProperties.getJwt().getIssuer());
         payload.put("sub", user.getId().toString());
         payload.put("jti", jti);
         payload.put("role", user.getRole().name());
@@ -99,7 +99,7 @@ public class JwtService {
         Map<String, Object> payload = decodeJson(parts[1], "Malformed access token payload");
 
         String issuer = asRequiredString(payload, "iss");
-        if (!jwtProperties.getIssuer().equals(issuer)) {
+        if (!appProperties.getJwt().getIssuer().equals(issuer)) {
             throw new InvalidTokenException("Invalid access token issuer");
         }
 

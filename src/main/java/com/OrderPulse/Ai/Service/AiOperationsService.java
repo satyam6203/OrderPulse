@@ -1,6 +1,6 @@
 package com.OrderPulse.Ai.Service;
 
-import com.OrderPulse.Ai.Config.AiProperties;
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.Ai.DTO.AdminAiRequest;
 import com.OrderPulse.Ai.DTO.AdminAiResponse;
 import com.OrderPulse.Ai.DTO.AdminInsightsResponse;
@@ -49,7 +49,7 @@ public class AiOperationsService {
     private final DelayAnalysisRepository delayAnalysisRepository;
     private final RestaurantRepository restaurantRepository;
     private final AdminOperationsTools adminTools;
-    private final AiProperties aiProperties;
+    private final AppProperties appProperties;
     private final ObjectProvider<ChatClient> chatClientProvider;
 
     @Transactional(readOnly = true)
@@ -144,7 +144,7 @@ public class AiOperationsService {
         String source = "LIVE_AGGREGATED_DATA";
         String answer = null;
 
-        if (aiProperties.isLiveEnabled()) {
+        if (appProperties.getAi().isLiveEnabled()) {
             ChatClient chatClient = chatClientProvider.getIfAvailable();
             if (chatClient != null) {
                 try {
@@ -157,7 +157,7 @@ public class AiOperationsService {
                                             .toolContext(Map.of(AiToolAuth.CTX_ACTOR, actor))
                                             .call()
                                             .content())
-                            .get(aiProperties.getTimeoutSeconds(), TimeUnit.SECONDS);
+                            .get(appProperties.getAi().getTimeoutSeconds(), TimeUnit.SECONDS);
 
                     if (content != null && !content.isBlank()) {
                         answer = content.trim();

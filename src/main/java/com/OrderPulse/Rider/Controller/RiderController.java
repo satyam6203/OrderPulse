@@ -26,7 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 @RestController
-@RequestMapping("/api/riders")
+@RequestMapping("/api/riders/{riderId}")
 @RequiredArgsConstructor
 public class RiderController {
 
@@ -34,7 +34,7 @@ public class RiderController {
     private final LocationService locationService;
     private final DispatchService dispatchService;
 
-    @GetMapping("/{riderId}")
+    @GetMapping
     public ResponseEntity<RiderResponse> getRider(
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable UUID riderId
@@ -49,7 +49,7 @@ public class RiderController {
         );
     }
 
-    @PostMapping("/{riderId}/location")
+    @PostMapping("/location")
     public ResponseEntity<RiderLocation> updateLocation(
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable UUID riderId,
@@ -62,7 +62,7 @@ public class RiderController {
         return ResponseEntity.ok(saved);
     }
 
-    @GetMapping("/{riderId}/offers")
+    @GetMapping("/offers")
     public ResponseEntity<RiderOffersResponse> getOffers(
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable UUID riderId
@@ -70,7 +70,7 @@ public class RiderController {
         return ResponseEntity.ok(dispatchService.getActiveOffersForRider(actor, riderId));
     }
 
-    @PostMapping("/{riderId}/offers/{offerId}/accept")
+    @PostMapping("/offers/{offerId}/accept")
     public ResponseEntity<AcceptOfferResponse> acceptOffer(
             @AuthenticationPrincipal AuthenticatedUser actor,
             @PathVariable UUID riderId,

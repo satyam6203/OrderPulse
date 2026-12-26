@@ -1,6 +1,7 @@
 package com.OrderPulse.Location.Service;
 
 import com.OrderPulse.Common.GeoUtils;
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.Location.Events.RiderLocationUpdatedEvent;
 import com.OrderPulse.Location.Models.NearbyRider;
 import com.OrderPulse.Location.Models.RiderLocation;
@@ -9,7 +10,6 @@ import com.OrderPulse.Rider.Models.Rider;
 import com.OrderPulse.Rider.Repository.RiderRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -39,9 +39,7 @@ public class LocationService {
 
     private final RiderRepository riderRepository;
     private final ApplicationEventPublisher eventPublisher;
-
-    @Value("${app.location.offline-after-seconds:60}")
-    private long offlineAfterSeconds = 60;
+    private final AppProperties appProperties;
 
     private final ConcurrentHashMap<UUID, RiderLocation> liveLocations = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Long> riderCells = new ConcurrentHashMap<>();
@@ -96,7 +94,9 @@ public class LocationService {
 
     public boolean isOnline(UUID riderId, Instant now) {
         RiderLocation loc = liveLocations.get(riderId);
-        return loc != null && !loc.updatedAt().isBefore(now.minusSeconds(offlineAfterSeconds));
+        return loc != null && !loc.updatedAt().isBefore(
+                now.minusSeconds(appProperties.getLocation().getOfflineAfterSeconds())
+        );
     }
 
     public List<NearbyRider> findNearestRiders(
@@ -106,7 +106,7 @@ public class LocationService {
             int limit,
             Set<UUID> excludedRiderIds
     ) {
-        Instant cutoff = Instant.now().minusSeconds(offlineAfterSeconds);
+        Instant cutoff = Instant.now().minusSeconds(appProperties.getLocation().getOfflineAfterSeconds());
         double latDelta = radiusKm / KM_PER_DEGREE_LAT;
         double cosLat = Math.max(0.01, Math.cos(Math.toRadians(centerLat)));
         double lngDelta = radiusKm / (KM_PER_DEGREE_LAT * cosLat);
@@ -154,7 +154,7 @@ public class LocationService {
     @Transactional
     public int sweepOfflineRiders() {
         Instant now = Instant.now();
-        Instant cutoff = now.minusSeconds(offlineAfterSeconds);
+        Instant cutoff = now.minusSeconds(appProperties.getLocation().getOfflineAfterSeconds());
 
         int evicted = 0;
         for (RiderLocation loc : liveLocations.values()) {

@@ -1,5 +1,6 @@
 package com.OrderPulse.Eval;
 
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.Auth.Service.AuthService;
 import com.OrderPulse.Location.Service.LocationService;
 import com.OrderPulse.Restaurant.Enums.RestaurantStatus;
@@ -16,7 +17,6 @@ import com.OrderPulse.User.Service.UserService;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,9 +43,7 @@ public class EvalController {
     private final RestaurantRepository restaurantRepository;
     private final MenuItemRepository menuItemRepository;
     private final LocationService locationService;
-
-    @Value("${app.eval.enabled:false}")
-    private boolean evalEnabled;
+    private final AppProperties appProperties;
 
     @PostMapping("/actors")
     @Transactional
@@ -53,7 +51,7 @@ public class EvalController {
             @RequestBody EvalActorsRequest request,
             HttpServletRequest httpRequest
     ) {
-        if (!evalEnabled) {
+        if (!appProperties.getEval().isEnabled()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
                     "code", "EVAL_DISABLED",
                     "message", "Eval endpoint is disabled (set EVAL_ENABLED=true to enable)"

@@ -1,6 +1,6 @@
 package com.OrderPulse.Ai.Service;
 
-import com.OrderPulse.Ai.Config.AiProperties;
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.Ai.DTO.DelayAnalysisRequest;
 import com.OrderPulse.Ai.DTO.DelayAnalysisResponse;
 import com.OrderPulse.Ai.Entity.DelayAnalysis;
@@ -53,7 +53,7 @@ public class DelayAnalysisService {
     private final OrderRepository orderRepository;
     private final DispatchOfferRepository offerRepository;
     private final LocationService locationService;
-    private final AiProperties aiProperties;
+    private final AppProperties appProperties;
     private final ObjectProvider<ChatClient> chatClientProvider;
     private final ObjectMapper objectMapper;
 
@@ -127,7 +127,7 @@ public class DelayAnalysisService {
     }
 
     public Classification classify(DelayAnalysisRequest input) {
-        if (aiProperties.isLiveEnabled()) {
+        if (appProperties.getAi().isLiveEnabled()) {
             ChatClient chatClient = chatClientProvider.getIfAvailable();
             if (chatClient != null) {
                 Classification aiResult = tryClassifyWithSpringAi(chatClient, input);
@@ -151,7 +151,7 @@ public class DelayAnalysisService {
                 """;
         String userPrompt = "Verified order metrics: " + safeJson(input);
 
-        int attempts = Math.max(0, aiProperties.getMaxRetries()) + 1;
+        int attempts = Math.max(0, appProperties.getAi().getMaxRetries()) + 1;
         for (int attempt = 1; attempt <= attempts; attempt++) {
             try {
                 String raw = CompletableFuture.supplyAsync(() ->
@@ -160,7 +160,7 @@ public class DelayAnalysisService {
                                         .user(userPrompt)
                                         .call()
                                         .content())
-                        .get(aiProperties.getTimeoutSeconds(), TimeUnit.SECONDS);
+                        .get(appProperties.getAi().getTimeoutSeconds(), TimeUnit.SECONDS);
 
                 return parseAiClassification(raw);
             } catch (Exception ex) {

@@ -1,6 +1,5 @@
 package com.OrderPulse.Auth.Service;
 
-import com.OrderPulse.Auth.Config.JwtProperties;
 import com.OrderPulse.Auth.DTO.AuthResponse;
 import com.OrderPulse.Auth.DTO.AuthenticatedUser;
 import com.OrderPulse.Auth.DTO.ChangePasswordRequest;
@@ -16,6 +15,7 @@ import com.OrderPulse.Auth.Models.RefreshToken;
 import com.OrderPulse.Auth.Models.RevokedAccessToken;
 import com.OrderPulse.Auth.Repository.RefreshTokenRepository;
 import com.OrderPulse.Auth.Repository.RevokedAccessTokenRepository;
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.User.Dto.UserResponse;
 import com.OrderPulse.User.Enums.Role;
 import com.OrderPulse.User.Enums.UserStatus;
@@ -41,7 +41,7 @@ public class AuthService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final RevokedAccessTokenRepository revokedAccessTokenRepository;
     private final JwtService jwtService;
-    private final JwtProperties jwtProperties;
+    private final AppProperties appProperties;
     private final AuthAuditService authAuditService;
     private final PasswordEncoder passwordEncoder;
 
@@ -134,7 +134,7 @@ public class AuthService {
 
         String newRawRefresh = TokenHasher.generateOpaqueToken();
         String newRefreshHash = TokenHasher.sha256Hex(newRawRefresh);
-        long refreshTtlSeconds = jwtProperties.getRefreshTokenExpirationSeconds();
+        long refreshTtlSeconds = appProperties.getJwt().getRefreshTokenExpirationSeconds();
 
         existing.revoke(now, "ROTATED");
         existing.setReplacedByTokenHash(newRefreshHash);
@@ -237,7 +237,7 @@ public class AuthService {
     private AuthResponse issueTokenPair(User user, String ipAddress, String userAgent) {
         JwtService.IssuedAccessToken accessToken = jwtService.issueAccessToken(user);
         String rawRefreshToken = TokenHasher.generateOpaqueToken();
-        long refreshTtlSeconds = jwtProperties.getRefreshTokenExpirationSeconds();
+        long refreshTtlSeconds = appProperties.getJwt().getRefreshTokenExpirationSeconds();
 
         RefreshToken refreshToken = RefreshToken.builder()
                 .user(user)

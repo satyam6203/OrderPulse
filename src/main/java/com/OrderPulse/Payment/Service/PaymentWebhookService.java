@@ -1,11 +1,11 @@
 package com.OrderPulse.Payment.Service;
 
 import com.OrderPulse.Order.Service.OrderService;
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.Payment.Models.PaymentEvent;
 import com.OrderPulse.Payment.Repository.PaymentEventRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
@@ -33,12 +33,7 @@ public class PaymentWebhookService {
     private final PaymentEventRepository paymentEventRepository;
     private final OrderService orderService;
     private final ObjectMapper objectMapper;
-
-    @Value("${app.payments.webhook-secret:whsec_aiopen_r2_test}")
-    private String webhookSecret = "whsec_aiopen_r2_test";
-
-    @Value("${app.payments.webhook-tolerance-seconds:300}")
-    private long toleranceSeconds = 300;
+    private final AppProperties appProperties;
 
     public void verifySignature(String signatureHeader, String rawBody) {
         if (signatureHeader == null || signatureHeader.isBlank()) {
@@ -68,11 +63,16 @@ public class PaymentWebhookService {
         }
 
         long nowSeconds = Instant.now().getEpochSecond();
-        if (Math.abs(nowSeconds - timestampSeconds) > toleranceSeconds) {
+        if (Math.abs(nowSeconds - timestampSeconds)
+                > appProperties.getPayments().getWebhookToleranceSeconds()) {
             throw new InvalidWebhookSignatureException("Webhook timestamp outside tolerance window");
         }
 
         String signedPayload = timestampPart + "." + rawBody;
+        String webhookSecret = appProperties.getPayments().getWebhookSecret();
+        if (webhookSecret == null || webhookSecret.isBlank()) {
+            throw new IllegalStateException("app.payments.webhook-secret must be configured");
+        }
         String expectedHex = computeHmacHex(webhookSecret, signedPayload);
 
         byte[] expectedBytes = expectedHex.getBytes(StandardCharsets.UTF_8);

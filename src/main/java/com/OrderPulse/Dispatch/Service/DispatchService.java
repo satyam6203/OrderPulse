@@ -1,6 +1,7 @@
 package com.OrderPulse.Dispatch.Service;
 
 import com.OrderPulse.Auth.DTO.AuthenticatedUser;
+import com.OrderPulse.Common.Config.AppProperties;
 import com.OrderPulse.Common.GeoUtils;
 import com.OrderPulse.Dispatch.DTO.AcceptOfferResponse;
 import com.OrderPulse.Dispatch.DTO.OfferSummary;
@@ -26,7 +27,6 @@ import com.OrderPulse.Rider.Repository.RiderRepository;
 import com.OrderPulse.User.Enums.Role;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -60,15 +60,7 @@ public class DispatchService {
     private final LocationService locationService;
     private final DispatchQueueWorker dispatchQueueWorker;
     private final ApplicationEventPublisher eventPublisher;
-
-    @Value("${app.dispatch.offer-timeout-seconds:30}")
-    private long offerTimeoutSeconds = 30;
-
-    @Value("${app.dispatch.initial-radius-km:5.0}")
-    private double initialRadiusKm = 5.0;
-
-    @Value("${app.dispatch.max-radius-km:25.0}")
-    private double maxRadiusKm = 25.0;
+    private final AppProperties appProperties;
 
     @Transactional
     public Optional<DispatchOffer> dispatchOrder(UUID orderId) {
@@ -203,6 +195,7 @@ public class DispatchService {
 
     @Transactional(readOnly = true)
     public SurgeStatusResponse computeSurgeStatus() {
+        AppProperties.Dispatch dispatch = appProperties.getDispatch();
         long waitingReady = orderRepository.countByStatusAndRiderIdIsNull(OrderStatus.READY);
         int onlineRiders = locationService.getActiveIndexedCount();
         double ratio = (double) waitingReady / Math.max(1, onlineRiders);
@@ -210,10 +203,15 @@ public class DispatchService {
         double multiplier = Math.round(rawMultiplier * 100.0) / 100.0;
         boolean surgeActive = multiplier > 1.25;
 
-        double effectiveRadius = Math.min(maxRadiusKm, initialRadiusKm * (surgeActive ? multiplier : 1.0));
+        double effectiveRadius = Math.min(
+                dispatch.getMaxRadiusKm(),
+                dispatch.getInitialRadiusKm() * (surgeActive ? multiplier : 1.0)
+        );
         long effectiveTimeout = surgeActive
-                ? Math.max(15L, Math.round(offerTimeoutSeconds / Math.min(1.5, multiplier)))
-                : offerTimeoutSeconds;
+                ? Math.max(15L, Math.round(
+                        dispatch.getOfferTimeoutSeconds() / Math.min(1.5, multiplier)
+                ))
+                : dispatch.getOfferTimeoutSeconds();
 
         return new SurgeStatusResponse(
                 multiplier,
@@ -292,6 +290,7 @@ public class DispatchService {
             Set<UUID> excludedRiders,
             double startRadiusKm
     ) {
+        double maxRadiusKm = appProperties.getDispatch().getMaxRadiusKm();
         Restaurant targetRestaurant = targetOrder.getRestaurant();
         double pickupLat = targetRestaurant.getLatitude();
         double pickupLng = targetRestaurant.getLongitude();
