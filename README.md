@@ -337,7 +337,7 @@ OrderPulse/
 └── README.md
 ```
 
-> **Note:** `src/test/java` is not currently present in this repository. All automated verification performed so far consists of live end-to-end tests against Azure (see [Testing and Verification](#testing-and-verification)). `com.OrderPulse.Rider.Service`, `com.OrderPulse.User.Mapper`, `src/main/resources/static`, and `src/main/resources/templates` currently contain no files.
+> **Note:** Unit tests and Testcontainers PostgreSQL integration tests (`OrderPulsePostgresIntegrationTest`) live under `src/test/java/`. `OrderPulsePostgresIntegrationTest` uses `@Testcontainers(disabledWithoutDocker = true)` so it runs against real PostgreSQL 16 in CI / Docker-enabled machines and skips cleanly when Docker is unavailable locally. `com.OrderPulse.Rider.Service`, `com.OrderPulse.User.Mapper`, `src/main/resources/static`, and `src/main/resources/templates` currently contain no files.
 
 ### Package Responsibilities
 
@@ -691,7 +691,12 @@ Schema DDL for the two AI tables is also versioned in [`src/main/resources/db/mi
    | `JWT_REFRESH_TTL_SECONDS` | Refresh token lifetime (seconds) | `604800` |
    | `PAYMENT_WEBHOOK_SECRET` | HMAC-SHA256 webhook verification secret | Empty (must be set for webhooks) |
    | `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` | Max webhook timestamp drift (seconds) | `300` |
-   | `EVAL_ENABLED` | Enables `POST /api/eval/actors` | `false` |
+   | `EVAL_ENABLED` | Enables `POST /api/eval/actors` (`true` for test/eval deployments) | `false` |
+   | `ADMIN_EMAIL` | Optional email to bootstrap the first `ADMIN` account | Empty |
+   | `ADMIN_PASSWORD` | Optional password (min 8 chars) for first `ADMIN` account | Empty |
+   | `ADMIN_FULL_NAME` | Display name for bootstrapped `ADMIN` account | `System Admin` |
+   | `REDIS_URL` | Optional Redis URI (`redis://` or `rediss://`) to enable `RedisGeoLocationStore` | Empty (in-memory) |
+   | `TRUST_PROXY_HEADERS` | Trust `X-Forwarded-For` for rate limiting when behind a trusted proxy | `false` |
    | `PORT` | HTTP server port | `8080` |
    | `DDL_AUTO` | Hibernate schema management mode | `update` |
    | `RIDER_OFFLINE_AFTER_SECONDS` | Rider silence threshold before `OFFLINE` | `60` |
@@ -745,15 +750,18 @@ Triggered on pushes to `main`:
 1. **`build` job:** Checks out code, sets up Temurin JDK 21 with Maven caching, runs `./mvnw clean package`.
 2. **`deploy` job (`needs: build`):** Rebuilds JAR with `-DskipTests`, logs into Docker Hub (`DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`), builds and pushes `<user>/orderpulse:<sha>` and `<user>/orderpulse:latest`, authenticates to Azure via OIDC (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`), and deploys via `azure/webapps-deploy@v3`.
 
-> **Pipeline note:** The workflow file currently sets `app-name: cicd-app`. Ensure your Azure Web App configuration and workflow target match the intended production app name.
+> **Pipeline note:** The workflow deploys to `app-name: OrderPulse` and gates deployment behind the `build` job (`needs: build`).
 
 ### Required Azure App Service Settings
-Configure these keys inside Azure App Service → Environment variables (using secure values, never committed to Git):
+Configure these keys inside Azure App Service → Environment variables:
 - `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`
 - `JWT_SECRET`
-- `PAYMENT_WEBHOOK_SECRET`
-- `EVAL_ENABLED` (enable only when running automated evaluation suites)
+- `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` *(required value for the automated evaluation test deployment; use a strong rotated secret in production)*
+- `EVAL_ENABLED=true` *(for the automated evaluation test deployment; keep `false` outside evaluation)*
+- Optional: `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `REDIS_URL`, `TRUST_PROXY_HEADERS`
 - Optional AI keys: `AI_ENABLED`, `GEMINI_API_KEY`, `AI_MODEL`, `AI_TEMPERATURE`, `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`
+
+> **CI gate:** The `build` job in `.github/workflows/build-and-deploy.yml` runs `./mvnw clean package` (executing unit and Testcontainers PostgreSQL tests on `ubuntu-latest` where Docker is available), and `deploy` declares `needs: build`, so any failing test blocks deployment.
 
 ---
 
@@ -781,10 +789,12 @@ These live checks validate core API behavior and critical flows on the current d
 
 ## Engineering Highlights
 
-- **Preventing double rider assignment:** `DispatchService.acceptOffer` acquires `PESSIMISTIC_WRITE` row locks in a strict deterministic order (`Order` → `Rider` → `DispatchOffer`) inside a single transaction, eliminating deadlocks while ensuring only one rider can claim an order.
+- **Preventing double rider assignment:** `DispatchService.dispatchOrder` and `acceptOffer` both acquire `PESSIMISTIC_WRITE` row locks in a strict deterministic order (`Order` → `Rider` → `DispatchOffer`). Unexpired `PENDING` offers count against rider capacity so parallel workers cannot over-offer, and the spatial query does not truncate before filtering by capacity so full nearby riders never hide farther free ones. A repeat accept by the same rider for an already `ACCEPTED` offer returns `200 OK` idempotently without double-counting capacity.
+- **Handling late accepts (30s timeout):** Offer timeout is strictly fixed at `DISPATCH_OFFER_TIMEOUT_SECONDS` (30s); surge only adjusts search radius, never the timeout. Accepting after expiry marks the offer `EXPIRED` (committed via `noRollbackFor = OfferConflictException.class`), enqueues the order after commit (`enqueueAfterCommit` with queue deduplication), and returns `409 OFFER_EXPIRED`. Riders rejected only for capacity remain eligible, and once all eligible riders time out in a round, a new round begins.
 - **Preventing rider over-capacity:** Under the locked `Rider` row, `acceptOffer` verifies `rider.activeOrderCount < rider.capacity` before assigning and incrementing `activeOrderCount`. Completing or cancelling an order decrements the count under a pessimistic lock.
-- **Non-blocking asynchronous dispatch:** Order readiness triggers `OrderReadyEvent` (`AFTER_COMMIT`), pushing IDs into a `LinkedBlockingQueue` drained by 4 background worker threads. Combined with scheduled expiry (`2s`) and retry (`3s`) sweeps, HTTP threads never block on matching.
-- **Efficient spatial-grid location lookup:** Instead of scanning every rider row on Postgres, 5-second pings write in O(1) to a `ConcurrentHashMap` and `0.01°` (~`1.1 km`) grid cells. Radius queries inspect only overlapping buckets before applying Haversine distance.
+- **Non-blocking asynchronous dispatch:** Order readiness triggers `OrderReadyEvent` (`AFTER_COMMIT`), pushing unique order IDs into a `LinkedBlockingQueue` drained by 4 daemon worker threads. Combined with scheduled expiry (`2s`) and retry (`3s`) sweeps, HTTP threads never block on matching.
+- **How location writes scale:** Rider pings go through the `LocationStore` interface — using `RedisGeoLocationStore` (Redis GEO + 60s last-seen TTL) when `REDIS_URL` is configured, or `InMemoryLocationStore` (O(1) `ConcurrentHashMap` + `0.01°` / ~`1.1 km` spatial grid) otherwise. Pings do not write to Postgres on every 5-second update; dirty coordinates flush periodically via a targeted JPQL query (`updateLocationWithoutVersion`) that leaves `@Version` untouched so pings never collide with dispatch accepts. Authenticated rider location/offer endpoints are exempted from IP rate limiting so 100+ riders behind one NAT/proxy IP are never throttled.
+- **Async ordered SSE tracking:** `TrackingService` dispatches SSE events off the request thread across 8 single-threaded lanes hashed by `orderId`, guaranteeing FIFO delivery per order while permitting `DispatcherType.ASYNC` / `ERROR` so SSE dispatches and error paths never produce false `401`s.
 - **Payment webhook integrity:** Raw request bytes are verified against `X-Signature` using constant-time HMAC-SHA256 comparison, timestamp replay bounds, and unique `provider_event_id` constraints before unlocking order acceptance.
 - **Authorized, grounded AI support:** Spring AI `@Tool` methods validate JWT identity and order ownership inside `ToolContext` before reading backend services. Customer messages never trigger arbitrary SQL, and unknown orders return explicit non-hallucinated responses.
 - **Graceful AI fallback:** When `AI_ENABLED=false` or the Gemini provider times out/fails, support and delay-analysis endpoints stay operational by falling back cleanly to verified live backend facts (`LIVE_ORDER_DATA` / `VERIFIED_RULES`).

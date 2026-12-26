@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Tomato Live load simulator (G2):
-Seeds 100 moving riders, 10 restaurants, and 50 customers via POST /api/eval/actors,
-creates 200 idempotent orders, signs payment webhooks, advances orders to READY,
-streams rider location pings every 5 seconds, and accepts dispatch offers concurrently.
+OrderPulse load simulator:
+Seeds moving riders, restaurants, and customers via POST /api/eval/actors,
+submits up to 300 orders paced over 2 minutes (configurable), signs payment webhooks,
+advances orders through READY -> PICKED_UP -> DELIVERED, streams rider location pings
+every 5 seconds, counts HTTP 429s and 5xxs, and FAILS (non-zero exit) if any order is
+assigned to two riders or any rider exceeds carrying capacity.
 
 Usage:
-  python scripts/simulate.py --base-url http://localhost:8080 --orders 200 --riders 100
+  python scripts/simulate.py --base-url http://localhost:8080 --orders 300 --riders 100 --order-window 120
 """
 
 import argparse
@@ -14,11 +16,13 @@ import hashlib
 import hmac
 import json
 import random
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 WEBHOOK_SECRET = "whsec_aiopen_r2_test"
@@ -50,15 +54,16 @@ def sign_webhook(raw_body: str, secret: str) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Tomato Live order dispatch simulator")
+    parser = argparse.ArgumentParser(description="OrderPulse dispatch & tracking load simulator")
     parser.add_argument("--base-url", default="http://localhost:8080")
-    parser.add_argument("--orders", type=int, default=200)
+    parser.add_argument("--orders", type=int, default=300)
     parser.add_argument("--riders", type=int, default=100)
     parser.add_argument("--restaurants", type=int, default=10)
     parser.add_argument("--customers", type=int, default=50)
     parser.add_argument("--capacity", type=int, default=2)
     parser.add_argument("--secret", default=WEBHOOK_SECRET)
-    parser.add_argument("--duration", type=int, default=90, help="Seconds to run rider simulation")
+    parser.add_argument("--order-window", type=int, default=120, help="Seconds over which orders are paced")
+    parser.add_argument("--tail-seconds", type=int, default=60, help="Extra seconds after last order for deliveries")
     args = parser.parse_args()
 
     base = args.base_url.rstrip("/")
@@ -83,7 +88,6 @@ def main():
     restaurants = actors["restaurants"]
     customers = actors["customers"]
 
-    # Fetch first menu item for each restaurant
     menu_by_rest = {}
     for rest in restaurants:
         st, items = http_json(
@@ -95,33 +99,80 @@ def main():
             menu_by_rest[rest["id"]] = items[0]["id"]
 
     stop_event = threading.Event()
-    stats = {"accepted_offers": 0, "offer_conflicts": 0, "pings": 0, "orders_ready": 0, "errors": 0}
     lock = threading.Lock()
+    stats = {
+        "accepted_offers": 0,
+        "offer_conflicts": 0,
+        "picked_up": 0,
+        "delivered": 0,
+        "pings": 0,
+        "orders_ready": 0,
+        "http_429": 0,
+        "http_5xx": 0,
+        "errors": 0,
+        "double_assignments": 0,
+        "capacity_violations": 0,
+    }
+    accepted_riders_by_order = defaultdict(set)
+    active_orders_by_rider = defaultdict(set)
+
+    def record_status(code):
+        if code == 429:
+            with lock:
+                stats["http_429"] += 1
+        elif 500 <= code <= 599:
+            with lock:
+                stats["http_5xx"] += 1
 
     def rider_loop(rider):
+        rider_id = rider["id"]
+        capacity = rider.get("capacity", args.capacity)
         lat = center["lat"] + random.uniform(-0.02, 0.02)
         lng = center["lng"] + random.uniform(-0.02, 0.02)
         headers = {"Authorization": f"Bearer {rider['token']}"}
         while not stop_event.is_set():
             lat += random.uniform(-0.0008, 0.0008)
             lng += random.uniform(-0.0008, 0.0008)
-            st, _ = http_json("POST", f"{base}/api/riders/{rider['id']}/location", {"latitude": lat, "longitude": lng}, headers)
+            st, _ = http_json("POST", f"{base}/api/riders/{rider_id}/location", {"latitude": lat, "longitude": lng}, headers)
+            record_status(st)
             if st == 200:
                 with lock:
                     stats["pings"] += 1
 
-            st, offers_resp = http_json("GET", f"{base}/api/riders/{rider['id']}/offers", headers=headers)
+            st, offers_resp = http_json("GET", f"{base}/api/riders/{rider_id}/offers", headers=headers)
+            record_status(st)
             if st == 200 and offers_resp:
                 for offer in offers_resp.get("offers", []):
+                    oid = offer["order_id"]
                     ast, _ = http_json(
                         "POST",
-                        f"{base}/api/riders/{rider['id']}/offers/{offer['offer_id']}/accept",
+                        f"{base}/api/riders/{rider_id}/offers/{offer['offer_id']}/accept",
                         headers=headers,
                     )
-                    with lock:
-                        if ast == 200:
+                    record_status(ast)
+                    if ast == 200:
+                        with lock:
                             stats["accepted_offers"] += 1
-                        else:
+                            accepted_riders_by_order[oid].add(rider_id)
+                            if len(accepted_riders_by_order[oid]) > 1:
+                                stats["double_assignments"] += 1
+                            active_orders_by_rider[rider_id].add(oid)
+                            if len(active_orders_by_rider[rider_id]) > capacity:
+                                stats["capacity_violations"] += 1
+
+                        pst, _ = http_json("POST", f"{base}/api/orders/{oid}/status", {"status": "PICKED_UP"}, headers)
+                        record_status(pst)
+                        if pst == 200:
+                            with lock:
+                                stats["picked_up"] += 1
+                            dst, _ = http_json("POST", f"{base}/api/orders/{oid}/status", {"status": "DELIVERED"}, headers)
+                            record_status(dst)
+                            if dst == 200:
+                                with lock:
+                                    stats["delivered"] += 1
+                                    active_orders_by_rider[rider_id].discard(oid)
+                    else:
+                        with lock:
                             stats["offer_conflicts"] += 1
 
             stop_event.wait(5.0)
@@ -148,6 +199,7 @@ def main():
             },
             headers={"Authorization": f"Bearer {cust['token']}", "Idempotency-Key": idem_key},
         )
+        record_status(st)
         if st not in (200, 201) or not order:
             with lock:
                 stats["errors"] += 1
@@ -155,8 +207,6 @@ def main():
 
         order_id = order["id"]
         total = order["total"]
-
-        # Send signed payment.succeeded webhook
         webhook_payload = json.dumps(
             {"id": f"evt_{uuid.uuid4().hex}", "type": "payment.succeeded", "data": {"order_id": order_id, "amount": total}},
             separators=(",", ":"),
@@ -170,8 +220,14 @@ def main():
         )
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
+                record_status(resp.status)
                 if resp.status != 200:
                     raise RuntimeError("webhook failed")
+        except urllib.error.HTTPError as err:
+            record_status(err.code)
+            with lock:
+                stats["errors"] += 1
+            return
         except Exception:
             with lock:
                 stats["errors"] += 1
@@ -179,7 +235,9 @@ def main():
 
         rest_headers = {"Authorization": f"Bearer {rest['token']}"}
         st1, _ = http_json("POST", f"{base}/api/orders/{order_id}/status", {"status": "ACCEPTED"}, rest_headers)
+        record_status(st1)
         st2, _ = http_json("POST", f"{base}/api/orders/{order_id}/status", {"status": "READY"}, rest_headers)
+        record_status(st2)
         with lock:
             if st1 == 200 and st2 == 200:
                 stats["orders_ready"] += 1
@@ -190,19 +248,33 @@ def main():
     for t in rider_threads:
         t.start()
 
-    start = time.time()
-    print(f"Dispatching {args.orders} orders concurrently...")
+    interval = args.order_window / max(1, args.orders)
+    print(f"Dispatching {args.orders} orders over {args.order_window}s ({interval:.2f}s pacing)...")
     with ThreadPoolExecutor(max_workers=20) as pool:
-        list(pool.map(place_and_ready_order, range(args.orders)))
+        futures = []
+        for idx in range(args.orders):
+            futures.append(pool.submit(place_and_ready_order, idx))
+            if interval > 0 and idx < args.orders - 1:
+                time.sleep(interval)
+        for f in futures:
+            f.result()
 
-    remaining = max(0, args.duration - (time.time() - start))
-    if remaining > 0:
-        print(f"Orders submitted. Letting riders ping and accept offers for {int(remaining)}s...")
-        time.sleep(remaining)
+    if args.tail_seconds > 0:
+        print(f"All orders submitted. Letting riders finish deliveries for {args.tail_seconds}s...")
+        time.sleep(args.tail_seconds)
 
     stop_event.set()
     print("Simulation complete:")
     print(json.dumps(stats, indent=2))
+
+    if stats["double_assignments"] > 0 or stats["capacity_violations"] > 0:
+        print(
+            f"FAIL: double_assignments={stats['double_assignments']}, "
+            f"capacity_violations={stats['capacity_violations']}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    print("PASS: Zero double assignments and zero capacity violations.")
 
 
 if __name__ == "__main__":
