@@ -332,6 +332,8 @@ public class DispatchService {
         double pickupLat = targetRestaurant.getLatitude();
         double pickupLng = targetRestaurant.getLongitude();
         double radius = startRadiusKm;
+        List<CandidateSelection> triedFallback = new ArrayList<>();
+        Map<UUID, Rider> fallbackRidersById = new HashMap<>();
 
         while (radius <= maxRadiusKm + 0.001) {
             // Do not truncate before filtering by capacity so full nearby riders never hide farther free ones
@@ -352,7 +354,8 @@ public class DispatchService {
                     pendingCountsByRider.put((UUID) row[0], ((Number) row[1]).longValue());
                 }
 
-                List<CandidateSelection> eligible = new ArrayList<>();
+                List<CandidateSelection> untried = new ArrayList<>();
+                List<CandidateSelection> tried = new ArrayList<>();
                 for (NearbyRider candidate : candidates) {
                     Rider rider = ridersById.get(candidate.riderId());
                     long pending = pendingCountsByRider.getOrDefault(candidate.riderId(), 0L);
@@ -360,31 +363,58 @@ public class DispatchService {
                         continue;
                     }
                     int expiredCount = expiredCounts.getOrDefault(candidate.riderId(), 0);
-                    eligible.add(scoreCandidate(rider, candidate, targetOrder, expiredCount));
+                    CandidateSelection sel = scoreCandidate(rider, candidate, targetOrder, expiredCount);
+                    if (expiredCount == 0) {
+                        untried.add(sel);
+                    } else {
+                        tried.add(sel);
+                        fallbackRidersById.put(rider.getId(), rider);
+                    }
                 }
-                eligible.sort(Comparator
-                        .comparingInt(CandidateSelection::expiredCount)
-                        .thenComparingDouble(CandidateSelection::effectiveDistanceKm));
+                untried.sort(Comparator.comparingDouble(CandidateSelection::effectiveDistanceKm));
 
-                // Detach pre-read entity so findByIdForUpdate executes a fresh SELECT ... FOR UPDATE,
-                // never returning a stale L1-cached Rider instance. Lock order stays Order -> Rider.
-                for (CandidateSelection selection : eligible) {
-                    UUID riderId = selection.rider().riderId();
-                    Rider cached = ridersById.get(riderId);
-                    if (entityManager != null && cached != null) {
-                        entityManager.detach(cached);
-                    }
-                    Rider locked = riderRepository.findByIdForUpdate(riderId).orElse(null);
-                    if (hasEffectiveCapacity(locked, now)) {
-                        return scoreCandidate(locked, selection.rider(), targetOrder, selection.expiredCount());
-                    }
+                // Prefer untried riders first; widen radius before re-offering to previously EXPIRED riders
+                CandidateSelection lockedUntried = tryLockFirstEligible(untried, ridersById, targetOrder, now);
+                if (lockedUntried != null) {
+                    return lockedUntried;
                 }
+                triedFallback = tried;
             }
 
             if (radius >= maxRadiusKm) {
                 break;
             }
             radius = Math.min(maxRadiusKm, radius * 2.0);
+        }
+
+        // No untried rider anywhere within maxRadiusKm; fall back to fewest EXPIRED offers, then distance
+        if (!triedFallback.isEmpty()) {
+            triedFallback.sort(Comparator
+                    .comparingInt(CandidateSelection::expiredCount)
+                    .thenComparingDouble(CandidateSelection::effectiveDistanceKm));
+            return tryLockFirstEligible(triedFallback, fallbackRidersById, targetOrder, now);
+        }
+        return null;
+    }
+
+    private CandidateSelection tryLockFirstEligible(
+            List<CandidateSelection> candidates,
+            Map<UUID, Rider> ridersById,
+            Order targetOrder,
+            Instant now
+    ) {
+        // Detach pre-read entity so findByIdForUpdate executes a fresh SELECT ... FOR UPDATE,
+        // never returning a stale L1-cached Rider instance. Lock order stays Order -> Rider.
+        for (CandidateSelection selection : candidates) {
+            UUID riderId = selection.rider().riderId();
+            Rider cached = ridersById.get(riderId);
+            if (entityManager != null && cached != null) {
+                entityManager.detach(cached);
+            }
+            Rider locked = riderRepository.findByIdForUpdate(riderId).orElse(null);
+            if (hasEffectiveCapacity(locked, now)) {
+                return scoreCandidate(locked, selection.rider(), targetOrder, selection.expiredCount());
+            }
         }
         return null;
     }

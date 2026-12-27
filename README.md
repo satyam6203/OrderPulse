@@ -618,6 +618,67 @@ Interactive documentation is available at:
 | --- | --- | --- | --- |
 | `POST` | `/api/eval/actors` | Seed riders, restaurants (with default menu item), and customers (`EVAL_ENABLED=true`) | Public (feature-flagged) |
 
+### Full Order Flow (Step-by-Step Examples)
+
+```bash
+BASE="https://orderpulse-btf2e2h2ahe4evdd.eastasia-01.azurewebsites.net"
+
+# 1. Seed 1 rider, 1 restaurant (with default menu item), and 1 customer
+curl -s -X POST "$BASE/api/eval/actors" \
+  -H "Content-Type: application/json" \
+  -d '{"riders":1,"restaurants":1,"customers":1,"near":{"lat":12.9716,"lng":77.5946},"rider_capacity":2}'
+
+# 2. Fetch menuItemId from GET /api/restaurants/{id}/menu (use returned item.id)
+curl -s "$BASE/api/restaurants/<RESTAURANT_ID>/menu" \
+  -H "Authorization: Bearer <CUSTOMER_TOKEN>"
+# Response: [{ "id": "<MENU_ITEM_ID>", "name": "Eval Combo", "price": 199.00, "available": true }]
+
+# 3. Create an idempotent order (returns 201 on create, 200 on replay)
+curl -s -X POST "$BASE/api/orders" \
+  -H "Authorization: Bearer <CUSTOMER_TOKEN>" \
+  -H "Idempotency-Key: demo-order-001" \
+  -H "Content-Type: application/json" \
+  -d '{"restaurantId":"<RESTAURANT_ID>","items":[{"menuItemId":"<MENU_ITEM_ID>","quantity":1}],"deliveryAddress":"MG Road","deliveryLatitude":12.9784,"deliveryLongitude":77.6408}'
+# Response includes: { "id": "<ORDER_ID>", "status": "PLACED", "total": 199.00, "paymentStatus": "PENDING" }
+
+# 4. Send HMAC-SHA256 signed payment.succeeded webhook (must include matching amount)
+# X-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, "<t>.<raw_body>")>
+curl -s -X POST "$BASE/api/payments/webhook" \
+  -H "Content-Type: application/json" \
+  -H "X-Signature: t=<TS>,v1=<HEX_SIGNATURE>" \
+  -d '{"id":"evt_demo_001","type":"payment.succeeded","data":{"order_id":"<ORDER_ID>","amount":199.00}}'
+
+# 5. Restaurant accepts and marks food READY (triggers async dispatch worker)
+curl -s -X POST "$BASE/api/orders/<ORDER_ID>/status" \
+  -H "Authorization: Bearer <RESTAURANT_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"status":"ACCEPTED"}'
+curl -s -X POST "$BASE/api/orders/<ORDER_ID>/status" \
+  -H "Authorization: Bearer <RESTAURANT_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"status":"READY"}'
+
+# 6. Rider pings location ({latitude,longitude} or {lat,lng}), reads offer, accepts
+curl -s -X POST "$BASE/api/riders/<RIDER_ID>/location" \
+  -H "Authorization: Bearer <RIDER_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"lat":12.9716,"lng":77.5946}'
+curl -s "$BASE/api/riders/<RIDER_ID>/offers" \
+  -H "Authorization: Bearer <RIDER_TOKEN>"
+# Response: { "offers": [{ "offer_id": "<OFFER_ID>", "order_id": "<ORDER_ID>" }] }
+curl -s -X POST "$BASE/api/riders/<RIDER_ID>/offers/<OFFER_ID>/accept" \
+  -H "Authorization: Bearer <RIDER_TOKEN>"
+
+# 7. Customer subscribes to live SSE tracking (status, rider location, ETA)
+curl -N "$BASE/api/orders/<ORDER_ID>/track" \
+  -H "Authorization: Bearer <CUSTOMER_TOKEN>"
+
+# 8. Rider completes delivery
+curl -s -X POST "$BASE/api/orders/<ORDER_ID>/status" \
+  -H "Authorization: Bearer <RIDER_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"status":"PICKED_UP"}'
+curl -s -X POST "$BASE/api/orders/<ORDER_ID>/status" \
+  -H "Authorization: Bearer <RIDER_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"status":"DELIVERED"}'
+```
+
 ---
 
 ## Database Architecture
@@ -839,3 +900,25 @@ These live checks validate core API behavior and critical flows on the current d
 | **G2** Load simulator (300 orders, 100 riders) | `scripts/simulate.py` (chunked seeding, `PICKED_UP → DELIVERED`, `429`/`5xx` counters, double-assignment/capacity assertions) |
 | **Bonus** Batching, surge-aware dispatch, rate limiting | Route batching in `DispatchService`, `GET /api/dispatch/surge`, `RateLimitFilter` (fleet-safe exemptions) |
 | **OpenAPI Docs** | Full OpenAPI 3.0.3 schemas & examples at `/v3/api-docs` and interactive Swagger UI at `/docs` |
+
+---
+
+## Demonstrating Bonus Features Live
+
+All three bonus features can be verified directly against the deployed Azure app (`BASE="https://orderpulse-btf2e2h2ahe4evdd.eastasia-01.azurewebsites.net"`):
+
+### 1. 2-Order Route Batching
+1. Seed `1` rider (`rider_capacity: 2`), `1` restaurant, and `2` customers via `POST /api/eval/actors` near `{ "lat": 12.9716, "lng": 77.5946 }`.
+2. Create **2 orders** from that restaurant with dropoffs within `2.5 km` of each other (e.g. `12.975, 77.598` and `12.978, 77.600`), pay both via signed webhooks, and advance both to `ACCEPTED → READY`.
+3. Poll `GET /api/riders/{id}/offers` and accept both offers via `POST /api/riders/{id}/offers/{offerId}/accept`.
+4. The 2nd accept response shows `"batched": true` and `"batchedWithOrderId": "<FIRST_ORDER_ID>"`.
+
+### 2. Surge-Aware Assignment
+1. Call `GET /api/dispatch/surge` with any JWT to inspect baseline `surgeMultiplier` (`1.0`), `surgeActive` (`false`), and `effectiveInitialRadiusKm` (`5.0`).
+2. Seed `1` rider and mark `3+` orders `READY` without accepting them.
+3. Call `GET /api/dispatch/surge` again — `surgeMultiplier` increases (`> 1.25`), `surgeActive` flips to `true`, and `effectiveInitialRadiusKm` expands (while `effectiveOfferTimeoutSeconds` stays fixed at `30`).
+
+### 3. Rate Limiting
+1. Send more than `AI_RATE_LIMIT_PER_MINUTE` (default `60`) requests within 60s to `POST /api/support/ask` (or exceed `RATE_LIMIT_PER_MINUTE` on `POST /api/auth/login`).
+2. Responses include `X-RateLimit-Limit` / `X-RateLimit-Remaining` headers and return `HTTP 429` with `{"code":"RATE_LIMITED",...}` once the cap is exceeded.
+3. Authenticated `/api/orders/**`, `/api/riders/{id}/location`, `/api/riders/{id}/offers/**`, `/api/payments/webhook`, and `/api/eval/actors` are intentionally exempt so fleets and graders are never throttled.

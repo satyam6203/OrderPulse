@@ -176,6 +176,43 @@ class DispatchServiceTest {
     }
 
     @Test
+    void widensSearchRadiusToFindUntriedRiderBeforeReofferingExpiredRider() {
+        UUID orderId = UUID.randomUUID();
+        UUID nearExpired = UUID.randomUUID();
+        UUID farUntried = UUID.randomUUID();
+        Restaurant rest = Restaurant.builder().latitude(12.97).longitude(77.59).build();
+        Order order = Order.builder().id(orderId).status(OrderStatus.READY).restaurant(rest)
+                .deliveryLatitude(12.98).deliveryLongitude(77.60).build();
+        Rider rNear = Rider.builder().id(nearExpired).capacity(2).activeOrderCount(0).status(RiderStatus.ONLINE).build();
+        Rider rFar = Rider.builder().id(farUntried).capacity(2).activeOrderCount(0).status(RiderStatus.ONLINE).build();
+
+        DispatchOffer expired = DispatchOffer.builder().orderId(orderId).riderId(nearExpired).status(OfferStatus.EXPIRED).build();
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(offerRepository.existsByOrderIdAndStatusAndExpiresAtAfter(eq(orderId), eq(OfferStatus.PENDING), any())).thenReturn(false);
+        when(offerRepository.findByOrderId(orderId)).thenReturn(List.of(expired));
+        // Initial 5 km scan sees only the previously EXPIRED rider
+        when(locationService.findNearestRiders(eq(12.97), eq(77.59), eq(5.0), eq(Integer.MAX_VALUE), any()))
+                .thenReturn(List.of(new NearbyRider(nearExpired, 12.9701, 77.5901, 0.5)));
+        // Expanded 10 km scan discovers the untried rider
+        when(locationService.findNearestRiders(eq(12.97), eq(77.59), eq(10.0), eq(Integer.MAX_VALUE), any()))
+                .thenReturn(List.of(
+                        new NearbyRider(nearExpired, 12.9701, 77.5901, 0.5),
+                        new NearbyRider(farUntried, 12.99, 77.65, 8.0)
+                ));
+        when(riderRepository.findAllById(eq(List.of(nearExpired)))).thenReturn(List.of(rNear));
+        when(riderRepository.findAllById(eq(List.of(nearExpired, farUntried)))).thenReturn(List.of(rNear, rFar));
+        when(offerRepository.countPendingOffersByRiderIds(any(), any())).thenReturn(List.of());
+        when(riderRepository.findByIdForUpdate(farUntried)).thenReturn(Optional.of(rFar));
+        when(offerRepository.countByRiderIdAndStatusAndExpiresAtAfter(eq(farUntried), eq(OfferStatus.PENDING), any())).thenReturn(0L);
+        when(offerRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        Optional<DispatchOffer> offer = dispatchService.dispatchOrder(orderId);
+
+        assertThat(offer).isPresent();
+        assertThat(offer.get().getRiderId()).isEqualTo(farUntried);
+    }
+
+    @Test
     void rotatesFairlyAcrossTwoNonRespondingRidersInABABOrder() {
         UUID orderId = UUID.randomUUID();
         UUID riderA = UUID.randomUUID();

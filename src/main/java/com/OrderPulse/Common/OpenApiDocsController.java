@@ -17,7 +17,7 @@ public class OpenApiDocsController {
               "info": {
                 "title": "OrderPulse API",
                 "version": "1.0.0",
-                "description": "Order dispatch, high-frequency rider location tracking, live SSE ETA streaming, signed payment webhooks, and grounded AI support."
+                "description": "Order dispatch, high-frequency rider location tracking, live SSE ETA streaming, signed payment webhooks, and grounded AI support. End-to-end order flow: (1) Seed or register actors via POST /api/eval/actors (or /api/auth/register). (2) Call GET /api/restaurants/{id}/menu to copy item.id as menuItemId. (3) Call POST /api/orders with Idempotency-Key header -> PLACED (returns id, status, total). (4) Send signed POST /api/payments/webhook (payment.succeeded with matching amount). (5) Restaurant calls POST /api/orders/{id}/status with ACCEPTED then READY. (6) Rider pings POST /api/riders/{id}/location (accepts {latitude,longitude} or {lat,lng}), polls GET /api/riders/{id}/offers, and calls POST /api/riders/{id}/offers/{offerId}/accept. (7) Customer streams live ETA via GET /api/orders/{id}/track (SSE). (8) Rider transitions status PICKED_UP -> DELIVERED."
               },
               "paths": {
                 "/health": {
@@ -449,10 +449,13 @@ public class OpenApiDocsController {
                   },
                   "RiderLocationRequest": {
                     "type": "object",
+                    "description": "Accepts either {latitude, longitude} or {lat, lng}.",
                     "required": ["latitude", "longitude"],
                     "properties": {
-                      "latitude": { "type": "number", "minimum": -90, "maximum": 90 },
-                      "longitude": { "type": "number", "minimum": -180, "maximum": 180 }
+                      "latitude": { "type": "number", "minimum": -90, "maximum": 90, "description": "Alias: lat" },
+                      "longitude": { "type": "number", "minimum": -180, "maximum": 180, "description": "Alias: lng" },
+                      "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+                      "lng": { "type": "number", "minimum": -180, "maximum": 180 }
                     }
                   },
                   "RiderLocationResponse": {
