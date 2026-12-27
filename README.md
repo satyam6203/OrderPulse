@@ -24,6 +24,10 @@
 
 - [Project Overview](#project-overview)
 - [Quick Links](#quick-links)
+- [Setup](#setup)
+- [Test Logins](#test-logins)
+- [Feature Status](#feature-status)
+- [AI Usage Log](#ai-usage-log)
 - [Complete Project File Architecture](#complete-project-file-architecture)
 - [System Architecture](#system-architecture)
 - [Core Features](#core-features)
@@ -62,6 +66,68 @@ It solves seven core backend engineering challenges inside a single, modular dep
 | **Health Check** | https://orderpulse-btf2e2h2ahe4evdd.eastasia-01.azurewebsites.net/health |
 | **Swagger UI** | https://orderpulse-btf2e2h2ahe4evdd.eastasia-01.azurewebsites.net/docs |
 | **OpenAPI 3.0.3 JSON** | https://orderpulse-btf2e2h2ahe4evdd.eastasia-01.azurewebsites.net/v3/api-docs |
+
+---
+
+## Setup
+
+1. Clone the repository and copy the environment template (`.env` is gitignored):
+   ```bash
+   git clone https://github.com/satyam6203/OrderPulse.git
+   cd OrderPulse
+   cp .env.example .env
+   ```
+2. Fill in `.env` with your PostgreSQL credentials (`DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`), a 32+ byte `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET`. `.env.example` lists every environment variable read by `src/main/resources/application.properties` with no real secret values.
+3. Run tests and start the server:
+   ```bash
+   ./mvnw test
+   ./mvnw spring-boot:run
+   ```
+   *(On Windows PowerShell, use `.\mvnw.cmd`.)*
+4. Open `http://localhost:8080/` (redirects to `/docs` Swagger UI).
+
+---
+
+## Test Logins
+
+All three demo accounts below were registered on the live Azure app via `POST /api/auth/register` (`HTTP 201`) and verified able to sign in via `POST /api/auth/login`:
+
+| Role | Email | Password |
+| --- | --- | --- |
+| `CUSTOMER` | `demo.customer@orderpulse.test` | `DemoPass123!` |
+| `RESTAURANT` | `demo.restaurant@orderpulse.test` | `DemoPass123!` |
+| `RIDER` | `demo.rider@orderpulse.test` | `DemoPass123!` |
+
+*(No admin password is published. To create the first `ADMIN`, configure `ADMIN_EMAIL` and `ADMIN_PASSWORD` in environment variables; self-registration as `ADMIN` is blocked with `403`.)*
+
+---
+
+## Feature Status
+
+Strict status based on actual verification evidence:
+
+| Item | Feature | Status | Notes |
+| --- | --- | --- | --- |
+| **M1** | Auth, roles, validation & uniform errors | done and verified | Register/login/refresh/logout/revocation and `401`/`403`/`400` verified live on Azure |
+| **M2** | Order state machine & idempotency | done and verified | Full lifecycle, `Idempotency-Key` replay, payment gating, and illegal transition `409` verified live on Azure |
+| **M3** | Rider locations & 60s offline detection | done and verified | In-memory store pings and >60s `OFFLINE` sweep verified live on Azure *(optional `RedisGeoLocationStore` mode is implemented, not verified live)* |
+| **M4** | Async dispatch, 30s timeout & race safety | done and verified | Async offer, accept, double-accept `409`, 30s expiry & re-offer verified live on Azure |
+| **M5** | Live tracking (SSE) & ETA | done and verified | `GET /api/orders/{id}/track` SSE snapshot with coords and ETA verified live on Azure |
+| **M6** | Signed idempotent payment webhook | done and verified | Valid HMAC `processed`, duplicate `duplicate`, invalid/missing/stale `401` verified live on Azure |
+| **M7** | AI support & delay classification | implemented, not verified live | Live Groq returned `SPRING_AI_WITH_LIVE_TOOLS` locally; Azure currently returns `LIVE_ORDER_DATA_FALLBACK`, and admin delay endpoints require an admin login |
+| **G1** | Integration tests for dispatch races | done and verified | `OrderPulsePostgresIntegrationTest` runs real PostgreSQL 16 via Testcontainers in GitHub Actions CI |
+| **G2** | Load simulator (300 orders, 100 riders) | implemented, not verified live | `scripts/simulate.py` syntax-checked and updated with chunked seeding, `PICKED_UP → DELIVERED`, `429`/`5xx` counters, and fail checks; full 300-order live run not completed |
+| **Bonus** | 2-order route batching | implemented, not verified live | Implemented in `DispatchService` (pickup ≤ 1.5 km, dropoff ≤ 2.5 km); dedicated live 2-order batch demo not executed on Azure |
+| **Bonus** | Surge-aware assignment | done and verified | `GET /api/dispatch/surge` returned live `surgeMultiplier: 1.25` and `AcceptOfferResponse` returned `1.75` on Azure |
+| **Bonus** | Rate limiting | implemented, not verified live | Unit-tested (1,000 order requests pass; register/AI return `429`); `429` threshold not deliberately triggered on Azure |
+
+---
+
+## AI Usage Log
+
+- **Antigravity:** Implemented code fixes, unit and Testcontainers integration tests, Groq integration, live endpoint verification, and README/OpenAPI documentation updates.
+- **Claude:** Performed code review, wrote fix prompts, ran the smoke test, and drafted `ARCHITECTURE.md`.
+- **My own work:** _[Describe your own work here before submission — e.g., initial design, service implementation, Azure deployment, testing, and review.]_
 
 ---
 

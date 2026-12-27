@@ -1,8 +1,12 @@
 package com.OrderPulse.Common;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.net.URI;
 
 /**
  * Serves OpenAPI 3.0.3 JSON at /v3/api-docs and an interactive Swagger UI page at /docs
@@ -578,6 +582,13 @@ public class OpenApiDocsController {
             </body>
             </html>
             """;
+
+    @GetMapping("/")
+    public ResponseEntity<Void> rootRedirect() {
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create("/docs"))
+                .build();
+    }
 
     @GetMapping(value = "/v3/api-docs", produces = MediaType.APPLICATION_JSON_VALUE)
     public String openApiJson() {

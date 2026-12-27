@@ -67,6 +67,7 @@ public class AuthSecurityConfig {
                 .authorizeHttpRequests(authorize -> authorize
                         .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
                         .requestMatchers(
+                                "/",
                                 "/error",
                                 "/health",
                                 "/satyam",
