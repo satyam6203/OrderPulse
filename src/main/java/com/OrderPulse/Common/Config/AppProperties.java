@@ -181,7 +181,7 @@ public class AppProperties {
     public static class Ai {
         private boolean enabled;
         private String apiKey = "";
-        private String model = "gemini-2.5-flash";
+        private String model = "openai/gpt-oss-20b";
         private double temperature = 0.1;
         private long timeoutSeconds = 15;
         private int maxRetries = 1;

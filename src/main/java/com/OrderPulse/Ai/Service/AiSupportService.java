@@ -152,7 +152,7 @@ public class AiSupportService {
         if (appProperties.getAi().isLiveEnabled()) {
             ChatClient chatClient = chatClientProvider.getIfAvailable();
             if (chatClient != null) {
-                answer = invokeSpringAiWithTools(chatClient, orderId, question, toolContext);
+                answer = invokeSpringAiGrounded(chatClient, orderId, question, toolCalls);
                 if (answer != null) {
                     source = "SPRING_AI_WITH_LIVE_TOOLS";
                 } else {
@@ -189,14 +189,20 @@ public class AiSupportService {
         return page.map(SupportHistoryItem::from);
     }
 
-    private String invokeSpringAiWithTools(
+    private String invokeSpringAiGrounded(
             ChatClient chatClient,
             UUID orderId,
             String question,
-            ToolContext toolContext
+            List<SupportResponse.ToolCallRecord> toolCalls
     ) {
+        StringBuilder facts = new StringBuilder();
+        for (SupportResponse.ToolCallRecord call : toolCalls) {
+            facts.append("- ").append(call.tool()).append(": ").append(call.result()).append("\n");
+        }
         String safeUserMessage = "Authorized orderId: " + orderId
-                + "\n<customer_question>\n" + question + "\n</customer_question>";
+                + "\n<verified_tool_data>\n" + facts + "</verified_tool_data>"
+                + "\n<customer_question>\n" + question + "\n</customer_question>"
+                + "\nAnswer ONLY from <verified_tool_data>. Never invent status, location, ETA, or payment state.";
         int attempts = Math.max(0, appProperties.getAi().getMaxRetries()) + 1;
 
         for (int attempt = 1; attempt <= attempts; attempt++) {
@@ -205,8 +211,6 @@ public class AiSupportService {
                                 chatClient.prompt()
                                         .system(SYSTEM_PROMPT)
                                         .user(safeUserMessage)
-                                        .tools(orderTools, restaurantTools, trackingTools, dispatchTools, paymentTools)
-                                        .toolContext(toolContext.getContext())
                                         .call()
                                         .content())
                         .get(appProperties.getAi().getTimeoutSeconds(), TimeUnit.SECONDS);

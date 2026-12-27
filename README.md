@@ -49,7 +49,7 @@ It solves seven core backend engineering challenges inside a single, modular dep
 4. **Automatic Rider Assignment & Reassignment** — Race-safe offer acceptance using deterministic database row locking (`Order → Rider → DispatchOffer`), 30-second offer timeouts, automatic expiry sweeps, and unassigned order retries.
 5. **Payment Webhook Verification** — Constant-time HMAC-SHA256 signature validation, timestamp replay protection, idempotent event deduplication, and payment gating before restaurant acceptance.
 6. **Live Delivery Tracking & ETA** — Real-time Server-Sent Events (SSE) streaming immediate snapshots, status transitions, rider coordinates, and recalculated ETAs.
-7. **AI-Powered Delivery Support & Delay Analysis** — Spring AI (`ChatClient` + Google Gemini) customer support via authorized tool calling, async delay root-cause classification, and `ADMIN` operational intelligence with deterministic grounded fallback.
+7. **AI-Powered Delivery Support & Delay Analysis** — Spring AI (`ChatClient` + Groq via OpenAI-compatible API) customer support via authorized tool calling, async delay root-cause classification, and `ADMIN` operational intelligence with deterministic grounded fallback.
 
 ---
 
@@ -367,7 +367,7 @@ OrderPulse/
 | `com.OrderPulse.Dispatch` | `AFTER_COMMIT` `LinkedBlockingQueue` dispatch workers, race-safe offer acceptance with pessimistic locks, 30-second offer expiry sweep, unassigned retry sweep, route batching, and surge calculation. |
 | `com.OrderPulse.Payment` | Signed webhook endpoint with constant-time HMAC-SHA256 verification, replay window validation, and idempotent event storage. |
 | `com.OrderPulse.Tracking` | Live SSE subscription management (`SseEmitter`), real-time `snapshot`/`status`/`location` broadcasts, and dynamic ETA calculation. |
-| `com.OrderPulse.Ai` | Spring AI `ChatClient` integration (Google Gemini), authorized `@Tool` methods, customer support assistant, async delay classification (`aiExecutor`), and `ADMIN` operational insights. |
+| `com.OrderPulse.Ai` | Spring AI `ChatClient` integration (Groq), authorized `@Tool` methods, customer support assistant, async delay classification (`aiExecutor`), and `ADMIN` operational insights. |
 | `com.OrderPulse.Common` | Typed configuration properties (`AppProperties`), Haversine math (`GeoUtils`), fixed-window HTTP rate limiter (`RateLimitFilter`), and OpenAPI/Swagger UI endpoints (`OpenApiDocsController`). |
 | `com.OrderPulse.Eval` | Feature-flagged (`EVAL_ENABLED`) actor seeding hook (`POST /api/eval/actors`) for automated evaluation and load simulation. |
 
@@ -407,7 +407,7 @@ flowchart TD
     Services -->|"Async task on aiExecutor"| DelaySvc["DelayAnalysisService"]
     DelaySvc --> Postgres
     Controllers -->|"Authorized @Tool calls (ToolContext)"| AiSupport["AiSupportService / AiOperationsService"]
-    AiSupport -->|"Spring AI ChatClient (Google Gemini or Fallback)"| Services
+    AiSupport -->|"Spring AI ChatClient (Groq or Fallback)"| Services
 ```
 
 ---
@@ -483,7 +483,7 @@ flowchart TD
 - Broadcasts live `status` and `location` updates as `OrderStatusChangedEvent` and `RiderLocationUpdatedEvent` fire, recalculating ETA dynamically through `EtaCalculator`.
 
 ### Spring AI Customer Support
-- `POST /api/support/ask` uses Spring AI `ChatClient` (Google Gemini) with six authorized `@Tool` methods backed strictly by existing backend services (no arbitrary SQL):
+- `POST /api/support/ask` uses Spring AI `ChatClient` (Groq) with six authorized `@Tool` methods backed strictly by existing backend services (no arbitrary SQL):
   `getOrderDetails`, `getRestaurantStatus`, `getRiderLocation`, `getOrderETA`, `getDispatchStatus`, and `getPaymentStatus`.
 - Every tool checks the JWT-derived `AuthenticatedUser` and authorized `orderId` via `AiToolAuth` / `ToolContext`.
 - Missing orders or unavailable rider locations are reported explicitly without inventing statuses or ETAs.
@@ -509,7 +509,7 @@ Verified directly from `pom.xml`, `Dockerfile`, and `.github/workflows/build-and
 | **Backend** | Java 21, Spring Boot `4.2.1`, Spring Web MVC (`spring-boot-starter-webmvc`), Spring Data JPA, Jakarta Bean Validation, Lombok, Spring Boot Configuration Processor |
 | **Database** | PostgreSQL (`org.postgresql:postgresql`), Neon (managed serverless PostgreSQL), Hibernate DDL (`update` default) + SQL migration script (`V1__create_ai_tables.sql`) |
 | **Security** | Spring Security (`spring-boot-starter-security`), stateless HS256 JWT (custom `JwtService` + `JwtAuthenticationFilter`), BCrypt password hashing, SHA-256 refresh token hashing, HMAC-SHA256 webhook verification |
-| **AI Integration** | Spring AI `2.0.0` (`spring-ai-bom`), Google Gemini starter (`spring-ai-starter-model-google-genai`), Spring AI `ChatClient` + `@Tool` calling |
+| **AI Integration** | Spring AI `2.0.0` (`spring-ai-bom`), OpenAI-compatible starter (`spring-ai-starter-model-openai`) configured for Groq, Spring AI `ChatClient` + `@Tool` calling |
 | **Infrastructure & Deployment** | Docker (`eclipse-temurin:21-jre`), Docker Hub, GitHub Actions (`build-and-deploy.yml`), Azure App Service |
 | **Testing & Dev Tools** | Maven Wrapper (`./mvnw`), `spring-boot-devtools`, H2 (test scope), Spring Boot test starters (`data-jpa-test`, `security-test`, `validation-test`, `webmvc-test`), Python 3 load simulator (`scripts/simulate.py`) |
 
@@ -720,9 +720,10 @@ Schema DDL for the two AI tables is also versioned in [`src/main/resources/db/mi
    | `RATE_LIMIT_ENABLED` | Enable per-client rate limiting | `true` |
    | `RATE_LIMIT_PER_MINUTE` | General HTTP requests per minute | `600` |
    | `AI_RATE_LIMIT_PER_MINUTE` | AI endpoint requests per minute | `60` |
-   | `AI_ENABLED` | Enable live Google Gemini calls | `false` |
-   | `GEMINI_API_KEY` | Google Gemini API key (optional) | Empty |
-   | `AI_MODEL` | Gemini model identifier | `gemini-2.5-flash` |
+   | `AI_ENABLED` | Enable live Groq calls | `false` |
+   | `GROQ_API_KEY` | Groq API key (optional) | Empty |
+   | `GROQ_BASE_URL` | Groq OpenAI-compatible base URL | `https://api.groq.com/openai/v1` |
+   | `AI_MODEL` | Groq model identifier | `openai/gpt-oss-20b` |
    | `AI_TEMPERATURE` | Model sampling temperature | `0.1` |
    | `AI_TIMEOUT_SECONDS` | AI request timeout (seconds) | `15` |
    | `AI_MAX_RETRIES` | Controlled AI retry count | `1` |
@@ -780,7 +781,7 @@ Configure these keys inside Azure App Service → Environment variables:
 - `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` *(required value for the automated evaluation test deployment; use a strong rotated secret in production)*
 - `EVAL_ENABLED=true` *(for the automated evaluation test deployment; keep `false` outside evaluation)*
 - Optional: `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `REDIS_URL`, `TRUST_PROXY_HEADERS`
-- Optional AI keys: `AI_ENABLED`, `GEMINI_API_KEY`, `AI_MODEL`, `AI_TEMPERATURE`, `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`
+- Optional AI keys: `AI_ENABLED`, `GROQ_API_KEY`, `GROQ_BASE_URL`, `AI_MODEL`, `AI_TEMPERATURE`, `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES`
 
 > **CI gate:** The `build` job in `.github/workflows/build-and-deploy.yml` runs `./mvnw clean package` (executing unit and Testcontainers PostgreSQL tests on `ubuntu-latest` where Docker is available), and `deploy` declares `needs: build`, so any failing test blocks deployment.
 
@@ -819,7 +820,7 @@ These live checks validate core API behavior and critical flows on the current d
 - **Async ordered SSE tracking:** `TrackingService` dispatches SSE events off the request thread across 8 single-threaded lanes hashed by `orderId`, guaranteeing FIFO delivery per order while permitting `DispatcherType.ASYNC` / `ERROR` so SSE dispatches and error paths never produce false `401`s.
 - **Payment webhook integrity:** Raw request bytes are verified against `X-Signature` using constant-time HMAC-SHA256 comparison, timestamp replay bounds, required/matching `data.amount` on `payment.succeeded`, and unique `provider_event_id` constraints before unlocking order acceptance.
 - **Authorized, grounded AI support:** Spring AI `@Tool` methods validate JWT identity and order ownership inside `ToolContext` before reading backend services. `orderId` is optional on `POST /api/support/ask` (defaults to caller's latest active order). Customer messages never trigger arbitrary SQL, and unknown orders return explicit non-hallucinated responses.
-- **Graceful AI fallback:** When `AI_ENABLED=false` or the Gemini provider times out/fails, support and delay-analysis endpoints stay operational by falling back cleanly to verified live backend facts (`LIVE_ORDER_DATA` / `VERIFIED_RULES`).
+- **Graceful AI fallback:** When `AI_ENABLED=false` or the Groq provider times out/fails, support and delay-analysis endpoints stay operational by falling back cleanly to verified live backend facts (`LIVE_ORDER_DATA` / `VERIFIED_RULES`).
 
 ---
 

@@ -148,13 +148,13 @@ public class AiOperationsService {
             ChatClient chatClient = chatClientProvider.getIfAvailable();
             if (chatClient != null) {
                 try {
-                    String userPrompt = "<admin_question>\n" + request.question().trim() + "\n</admin_question>";
+                    String userPrompt = "<verified_metrics>\n" + metrics + "\n</verified_metrics>\n"
+                            + "<admin_question>\n" + request.question().trim() + "\n</admin_question>\n"
+                            + "Answer ONLY from <verified_metrics>. Never invent numbers.";
                     String content = CompletableFuture.supplyAsync(() ->
                                     chatClient.prompt()
                                             .system(ADMIN_SYSTEM_PROMPT)
                                             .user(userPrompt)
-                                            .tools(adminTools)
-                                            .toolContext(Map.of(AiToolAuth.CTX_ACTOR, actor))
                                             .call()
                                             .content())
                             .get(appProperties.getAi().getTimeoutSeconds(), TimeUnit.SECONDS);
