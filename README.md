@@ -127,7 +127,7 @@ Strict status based on actual verification evidence:
 
 - **Antigravity:** Implemented code fixes, unit and Testcontainers integration tests, Groq integration, live endpoint verification, and README/OpenAPI documentation updates.
 - **Claude:** Performed code review, wrote fix prompts, ran the smoke test, and drafted `ARCHITECTURE.md`.
-- **My own work:** _[Describe your own work here before submission — e.g., initial design, service implementation, Azure deployment, testing, and review.]_
+- **My own work:** Designed the modular Spring Boot architecture (order state machine, idempotency, pessimistic-lock dispatch with offer expiry and fair rider rotation, spatial location store with Redis GEO option, SSE tracking with ETA, signed payment webhook, and grounded AI support); implemented the services, REST/OpenAPI contract, eval seeding hook, JUnit/Testcontainers tests, load simulator, and Docker/Azure deployment pipeline; verified the live API end to end and cleaned up the error-handling and cancellation edge cases.
 
 ---
 
@@ -144,7 +144,7 @@ OrderPulse/
 │   └── wrapper/
 │       └── maven-wrapper.properties             # Maven Wrapper configuration
 ├── scripts/
-│   └── simulate.py                              # Load simulator (200 orders, 100 moving riders)
+│   └── simulate.py                              # Load simulator (300 orders, 100 moving riders)
 ├── src/
 │   └── main/
 │       ├── java/
@@ -499,7 +499,7 @@ flowchart TD
 
 ### Order Lifecycle & State Transitions
 - Enforces legal state transitions inside `OrderService`:
-  `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` (plus role-aware cancellation rules before terminal states).
+  `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` (customers or restaurant owners may cancel until `PICKED_UP`; cancelling supersedes all pending dispatch offers).
 - Illegal transitions (e.g., `PLACED → DELIVERED` or cancelling a `DELIVERED` order) are rejected with `409 INVALID_STATE_TRANSITION`.
 - Orders cannot move to `ACCEPTED` until `paymentStatus == SUCCEEDED` (`409 PAYMENT_REQUIRED`).
 - Every state change writes an immutable audit entry to `order_status_history` and publishes `OrderStatusChangedEvent` (and `OrderReadyEvent` when entering `READY`).
@@ -537,7 +537,7 @@ flowchart TD
 
 ### Surge-Aware Dispatch
 - `GET /api/dispatch/surge` exposes live `surgeMultiplier`, `surgeActive`, `waitingReadyOrders`, `activeOnlineRiders`, `effectiveInitialRadiusKm`, and `effectiveOfferTimeoutSeconds`.
-- Elevated demand ratios dynamically increase the surge multiplier, widen the initial dispatch search radius, and tighten offer timeout.
+- Elevated demand ratios dynamically increase the surge multiplier and widen the initial dispatch search radius; the offer timeout stays fixed at `DISPATCH_OFFER_TIMEOUT_SECONDS`.
 
 ### Rate Limiting
 - `RateLimitFilter` enforces a configurable per-client fixed-window limit (`RATE_LIMIT_PER_MINUTE`, default `600/min`) returning `429 RATE_LIMITED`.

@@ -144,9 +144,11 @@ public class TrackingService {
 
     private TrackingEventPayload buildPayload(String type, Order order, RiderLocation riderLocation, Instant now) {
         int etaMinutes = etaCalculator.estimateMinutes(order, riderLocation, now);
-        Instant estimatedDeliveryAt = order.getStatus().isTerminal()
-                ? order.getDeliveredAt()
-                : now.plus(etaMinutes, ChronoUnit.MINUTES);
+        Instant estimatedDeliveryAt = switch (order.getStatus()) {
+            case DELIVERED -> order.getDeliveredAt();
+            case CANCELLED -> order.getCancelledAt();
+            default -> now.plus(etaMinutes, ChronoUnit.MINUTES);
+        };
 
         return new TrackingEventPayload(
                 type,

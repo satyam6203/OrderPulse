@@ -307,6 +307,9 @@ public class DispatchService {
     @EventListener
     @Transactional
     public void onOrderStatusChanged(OrderStatusChangedEvent event) {
+        if (event.toStatus() == OrderStatus.CANCELLED) {
+            offerRepository.supersedePendingOffers(event.orderId(), event.changedAt());
+        }
         if (event.riderId() == null) {
             return;
         }
@@ -438,7 +441,7 @@ public class DispatchService {
         UUID batchOrderId = null;
         double effectiveScore = candidate.distanceKm();
 
-        // Bonus: route-compatible batching when rider is carrying an active order with spare capacity
+        // Route-compatible batching when a rider carries an active order with spare capacity
         if (rider.getActiveOrderCount() > 0) {
             batchOrderId = findCompatibleBatchOrderId(rider.getId(), targetOrder);
             if (batchOrderId != null) {

@@ -1,5 +1,6 @@
 package com.OrderPulse.Payment.Controller;
 
+import com.OrderPulse.Order.Exception.InvalidOrderRequestException;
 import com.OrderPulse.Payment.Service.PaymentWebhookService;
 import com.OrderPulse.User.Exception.ApiErrorResponse;
 import jakarta.servlet.http.HttpServletRequest;
@@ -40,7 +41,7 @@ public class PaymentWebhookController {
             return error(HttpStatus.UNAUTHORIZED, "INVALID_SIGNATURE", ex.getMessage(), request);
         } catch (DataIntegrityViolationException ex) {
             return ResponseEntity.ok(Map.of("status", "duplicate"));
-        } catch (IllegalArgumentException ex) {
+        } catch (IllegalArgumentException | InvalidOrderRequestException ex) {
             return error(HttpStatus.BAD_REQUEST, "INVALID_WEBHOOK_PAYLOAD", ex.getMessage(), request);
         }
     }

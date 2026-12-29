@@ -70,7 +70,6 @@ public class AuthSecurityConfig {
                                 "/",
                                 "/error",
                                 "/health",
-                                "/satyam",
                                 "/api/auth/register",
                                 "/api/auth/login",
                                 "/api/auth/refresh",

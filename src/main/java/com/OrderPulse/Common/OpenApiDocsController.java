@@ -221,7 +221,10 @@ public class OpenApiDocsController {
                     "summary": "Subscribe to live SSE stream (snapshot, status, rider location, ETA)",
                     "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
                     "responses": {
-                      "200": { "description": "text/event-stream", "content": { "text/event-stream": { "schema": { "type": "string" } } } }
+                      "200": { "description": "text/event-stream", "content": { "text/event-stream": { "schema": { "type": "string" } } } },
+                      "401": { "description": "Unauthorized" },
+                      "403": { "description": "Forbidden" },
+                      "404": { "description": "Order not found" }
                     }
                   }
                 },
@@ -412,6 +415,11 @@ public class OpenApiDocsController {
                   "CreateOrderRequest": {
                     "type": "object",
                     "required": ["restaurantId", "items"],
+                    "oneOf": [
+                      { "required": ["deliveryAddressId"] },
+                      { "required": ["deliveryAddress", "deliveryLatitude", "deliveryLongitude"] }
+                    ],
+                    "description": "Provide deliveryAddressId OR deliveryAddress + deliveryLatitude + deliveryLongitude.",
                     "properties": {
                       "restaurantId": { "type": "string", "format": "uuid" },
                       "items": {
@@ -426,6 +434,7 @@ public class OpenApiDocsController {
                           }
                         }
                       },
+                      "deliveryAddressId": { "type": "string", "format": "uuid" },
                       "deliveryAddress": { "type": "string" },
                       "deliveryLatitude": { "type": "number", "format": "double" },
                       "deliveryLongitude": { "type": "number", "format": "double" },

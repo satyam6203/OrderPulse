@@ -61,4 +61,13 @@ public interface DispatchOfferRepository extends JpaRepository<DispatchOffer, UU
             @Param("acceptedOfferId") UUID acceptedOfferId,
             @Param("now") Instant now
     );
+
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            UPDATE DispatchOffer d
+            SET d.status = com.OrderPulse.Dispatch.Enums.OfferStatus.SUPERSEDED, d.respondedAt = :now
+            WHERE d.orderId = :orderId
+              AND d.status = com.OrderPulse.Dispatch.Enums.OfferStatus.PENDING
+            """)
+    int supersedePendingOffers(@Param("orderId") UUID orderId, @Param("now") Instant now);
 }

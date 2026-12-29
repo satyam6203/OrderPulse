@@ -48,7 +48,7 @@ erDiagram
 - `ACCEPTED` requires `paymentStatus == SUCCEEDED` and is performed by the restaurant owner (or `ADMIN`).
 - `READY` is performed by the restaurant owner (or `ADMIN`) and publishes `OrderReadyEvent` (`AFTER_COMMIT`).
 - `PICKED_UP` and `DELIVERED` are performed by the assigned rider (or `ADMIN`).
-- `CANCELLED`: `CUSTOMER`, `RESTAURANT` owner, or `ADMIN` may cancel `PLACED`/`ACCEPTED`; only `RESTAURANT` owner or `ADMIN` may cancel `READY`; terminal states (`DELIVERED`/`CANCELLED`) and `PICKED_UP` cannot be cancelled.
+- `CANCELLED`: `CUSTOMER`, `RESTAURANT` owner, or `ADMIN` may cancel `PLACED`/`ACCEPTED`/`READY`; terminal states (`DELIVERED`/`CANCELLED`) and `PICKED_UP` cannot be cancelled. Cancellation supersedes pending dispatch offers and releases the rider's active order count if already assigned.
 
 ## No double assignment
 - `DispatchService.dispatchOrder` locks the `Order` row, queries riders without truncating before capacity checks (one batched `findAllById` and one grouped `countPendingOffersByRiderIds`), detaches the pre-read `Rider` to force a fresh `SELECT ... FOR UPDATE`, and counts unexpired `PENDING` offers against capacity before creating an offer.

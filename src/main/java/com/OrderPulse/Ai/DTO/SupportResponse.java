@@ -6,9 +6,7 @@ import java.util.UUID;
 
 /**
  * Response contract for POST /api/support/ask.
- * Includes both new Spring AI fields (orderStatus, eta, source) and existing
- * M7 fields (status, delayReason, etaMinutes, grounded, toolCalls) for full
- * backward compatibility.
+ * Carries the grounded answer, live order status, ETA, and the tool results used.
  */
 public record SupportResponse(
         UUID orderId,

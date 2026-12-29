@@ -198,7 +198,7 @@ public class OrderService {
             throw new InvalidOrderTransitionException(currentStatus, targetStatus);
         }
 
-        ensureCanTransition(actor, order, currentStatus, targetStatus);
+        ensureCanTransition(actor, order, targetStatus);
 
         if (targetStatus == OrderStatus.ACCEPTED && order.getPaymentStatus() != OrderPaymentStatus.SUCCEEDED) {
             throw new PaymentRequiredException("Order cannot be accepted before payment succeeds");
@@ -299,12 +299,7 @@ public class OrderService {
         }
     }
 
-    private void ensureCanTransition(
-            AuthenticatedUser actor,
-            Order order,
-            OrderStatus current,
-            OrderStatus target
-    ) {
+    private void ensureCanTransition(AuthenticatedUser actor, Order order, OrderStatus target) {
         if (actor.role() == Role.ADMIN) {
             return;
         }
@@ -315,18 +310,13 @@ public class OrderService {
         boolean allowed = switch (target) {
             case ACCEPTED, READY -> isRestaurantOwner;
             case PICKED_UP, DELIVERED -> isAssignedRider;
-            case CANCELLED -> {
-                if (current == OrderStatus.READY) {
-                    yield isRestaurantOwner;
-                }
-                yield isCustomer || isRestaurantOwner;
-            }
+            case CANCELLED -> isCustomer || isRestaurantOwner;
             case PLACED -> false;
         };
 
         if (!allowed) {
             throw new OrderAccessDeniedException(
-                    "Role " + actor.role() + " is not allowed to transition order from " + current + " to " + target
+                    "Role " + actor.role() + " is not allowed to transition order to " + target
             );
         }
     }

@@ -7,7 +7,6 @@ import com.OrderPulse.Ai.DTO.AdminInsightsResponse;
 import com.OrderPulse.Ai.Entity.DelayAnalysis;
 import com.OrderPulse.Ai.Repository.DelayAnalysisRepository;
 import com.OrderPulse.Ai.Tools.AdminOperationsTools;
-import com.OrderPulse.Ai.Tools.AiToolAuth;
 import com.OrderPulse.Auth.DTO.AuthenticatedUser;
 import com.OrderPulse.Order.Enums.OrderStatus;
 import com.OrderPulse.Order.Models.Order;

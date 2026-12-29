@@ -29,6 +29,7 @@ import com.OrderPulse.User.Enums.Role;
 import com.OrderPulse.User.Models.User;
 import com.OrderPulse.User.Service.UserService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -52,6 +53,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -65,8 +67,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Testcontainers(disabledWithoutDocker = true)
+@Testcontainers
+@EnabledIf("dockerAvailable")
 class OrderPulsePostgresIntegrationTest {
+
+    static boolean dockerAvailable() {
+        try {
+            Process process = new ProcessBuilder("docker", "info")
+                    .redirectErrorStream(true)
+                    .start();
+            boolean finished = process.waitFor(5, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                return false;
+            }
+            return process.exitValue() == 0;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
 
     private static final String TEST_WEBHOOK_SECRET = "tc-test-webhook-secret-12345";
     private static final String TEST_JWT_SECRET = "tc-test-jwt-secret-key-at-least-32-bytes-long";
