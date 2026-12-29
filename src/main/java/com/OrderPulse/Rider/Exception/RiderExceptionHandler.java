@@ -5,6 +5,8 @@ import com.OrderPulse.Dispatch.Exception.OfferNotFoundException;
 import com.OrderPulse.Order.Exception.OrderNotFoundException;
 import com.OrderPulse.User.Exception.ApiErrorResponse;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -19,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 @RestControllerAdvice(basePackages = {"com.OrderPulse.Rider", "com.OrderPulse.Dispatch"})
+@Order(Ordered.HIGHEST_PRECEDENCE)
 public class RiderExceptionHandler {
 
     @ExceptionHandler({RiderNotFoundException.class, OfferNotFoundException.class, OrderNotFoundException.class})

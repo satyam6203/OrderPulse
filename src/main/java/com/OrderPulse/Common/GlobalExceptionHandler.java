@@ -34,7 +34,7 @@ import java.util.Map;
  * errors always return the consistent ApiErrorResponse JSON shape.
  */
 @RestControllerAdvice
-@Order(Ordered.LOWEST_PRECEDENCE - 100)
+@Order(Ordered.LOWEST_PRECEDENCE)
 @Slf4j
 public class GlobalExceptionHandler {
 
